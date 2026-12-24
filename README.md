@@ -13,10 +13,9 @@ You can open either in browser (.html) or using R Studio (.Rmd; recommended).
 Citation:
 
     Pridham, G. et al. A minimal model of the ovarian reserve and the effect of interventions. arXiv [q-bio.TO] Preprint at https://doi.org/10.48550/arXiv.2612.22289 (2026).
-
-Written in R version 4.6.1
-  
-Dependencies:
+\
+Written in R version 4.6.1\
+Dependencies:\
 library(survival) #for survival\
 library(deSolve) #for model\
 library(nloptr) #needed for this example\
