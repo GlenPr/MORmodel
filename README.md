@@ -33,3 +33,6 @@ Rstudio (recommended) is available here: https://docs.posit.co/ide/user/download
 Rtools is required: https://cran.rstudio.com/bin/windows/Rtools/
 \
 **Note that Rtools is required and needs to be separately downloaded and installed.**
+
+**Testing:**\
+Developed on Ubuntu, tested on Windows.
