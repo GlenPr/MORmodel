@@ -29,3 +29,5 @@ R is available to download here: https://cloud.r-project.org/
 Rstudio is available here: https://docs.posit.co/ide/user/download.html
 \
 Rtools is required: https://cran.rstudio.com/bin/windows/Rtools/
+\
+**Note that Rtools is required and needs to be separately downloaded and installed.**
