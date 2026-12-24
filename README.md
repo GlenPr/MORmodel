@@ -3,7 +3,7 @@ A minimal model for the ovarian reserve (MOR)
 
 Fits an ordinary differential equation to data of three types:
 1. Dormant follicle count vs age,
-2. Menopause-free surival curve vs age, and
+2. Menopause-free survival curve vs age, and
 3. AMH level vs age.
 
 Open the vignette for details on how to fit and visualize.
