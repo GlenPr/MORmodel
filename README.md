@@ -16,6 +16,7 @@ Citation:
 \
 Written in R version 4.6.1\
 Dependencies:\
+install.packages(c("survival","deSolve","nloptr","statmod","KernSmooth")) \
 library(survival) #for survival\
 library(deSolve) #for model\
 library(nloptr) #needed for this example\
