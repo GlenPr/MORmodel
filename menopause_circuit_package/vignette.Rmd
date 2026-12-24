@@ -21,6 +21,11 @@ set these appropriately:
 ```{r}
 outputDir = "/home/glen/postdoc/menopause_circuit_package"  #where you saved the package
 ```
+
+#dependencies 
+```{r}
+#install.packages(c("survival","deSolve","nloptr","statmod","KernSmooth"))
+```
   
 ```{r}
 #dependencies - not sure how many are needed here
@@ -128,8 +133,8 @@ fit = Fit.di(wallace[1:270,], #I simulated 10x more data than was digitized
              lossType="likelihood", #this works best
               fixedPar=c(logn=log(1),logrn=log(100),logrnt=0,logrns=0), #base model
               fixRise=F, #fix hyperPar[1] ?
-              optimizer = c("NLOPT_GN_MLSL","NLOPT_LD_MMA"),maxeval=c(1e3,2e2), #global optimizer + local refinement
-              #optimizer = c("NLOPT_LD_MMA"),maxeval=c(20), #quick local optimizer for example
+              #optimizer = c("NLOPT_GN_MLSL","NLOPT_LD_MMA"),maxeval=c(1e3,2e2), #global optimizer + local refinement
+              optimizer = c("NLOPT_LD_MMA"),maxeval=c(20), #quick local optimizer for example
                weights=c(1,1,1)/c(270,8000,4350), #NHANES dominates if no weights
                gridSize = 7, #gaussian quadrature grid size, 7 is good enough for what we're fitting: overall survival curve, AMH vs age and D vs age
              mc.cores=1
@@ -159,15 +164,15 @@ pr = Predict.di(par=fit[["par"]],
 visualize
 ```{r}
 plot(lnd~age,wallace)
-lines(lns_mean~t,pr[[1]],col="blue")
-#lines(lns_cond~t,pr[[1]],col="blue",lty=2) #conditional mean given not menopausal
+lines(lns_mean~t,pr[[1]],col="blue",lwd=3)
+#lines(lns_cond~t,pr[[1]],col="blue",lty=2,lwd=3) #conditional mean given not menopausal
 
 plot(Surv(TMRef[,"age"],TMRef[,"event"]))
-lines(surv~t,pr[[1]],col="blue")
+lines(surv~t,pr[[1]],col="blue",lwd=3)
 
 
 plot(lnamh~age,hdata)
-lines(lnamh_obs~t,pr[[1]],col="blue")
+lines(lnamh_obs~t,pr[[1]],col="blue",lwd=3)
 ```
 
 #individual-level estimates
