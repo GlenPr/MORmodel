@@ -22,3 +22,6 @@ library(deSolve) #for model\
 library(nloptr) #needed for this example\
 library(statmod) #needed for gaussian quadrature\
 library(KernSmooth) #needed for derivatives (used by Predict.di)
+
+R is available to download here: https://cloud.r-project.org/\
+Rstudio is available here: https://docs.posit.co/ide/user/download.html
