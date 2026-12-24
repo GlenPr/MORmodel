@@ -17,8 +17,8 @@ Citation:
 Written in R version 4.6.1
   
 Dependencies:
-library(survival) #for survival \\
-library(deSolve) #for model \\
-library(nloptr) #needed for this example \\
-library(statmod) #needed for gaussian quadrature \\
+library(survival) #for survival\
+library(deSolve) #for model\
+library(nloptr) #needed for this example\
+library(statmod) #needed for gaussian quadrature\
 library(KernSmooth) #needed for derivatives (used by Predict.di)
