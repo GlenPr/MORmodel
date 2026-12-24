@@ -1,0 +1,1010 @@
+---
+title: "DI model - likelihood"
+output: html_notebook
+---
+
+Glen Oct 2026
+
+Updated version
+
+
+di model adds flexible r(s,t) to shet
+
+uses likelihood for fits in contrast to di_model_fits that uses RMSE+deviance
+
+
+```{r}
+library(ggplot2)
+library(gridExtra)
+library(GGally)
+library(survival)
+library(dplyr)
+library(deSolve)
+library(scico)
+library(mgcv)
+#library(gsignal) #for welch;'s method (spectral density)
+outputDir = "/home/glen/postdoc/menopause_circuit"
+gRootDir = "/home/glen/R/r_scripts"  #where scripts are
+#outputDir ="C:/postdoc/menopause_circuit"
+#gRootDir = "C:/Users/Glen/OneDrive - Dalhousie University/Documents"
+
+source(sprintf("%s/main.R",gRootDir),verbose=0)
+source(sprintf("%s/menopause_circuit.R",outputDir),verbose=0)
+
+source(sprintf("%s/di_model.R",outputDir),verbose=0)
+
+```
+
+#compare to data
+```{r}
+#wallace = read.csv("C:/Users/Glen/Desktop/iranwar/wallace.csv")
+#wallace[,"time"] = wallace[,"x"]
+#wallace[,"s"] = wallace[,"y"]
+
+wallace = read.csv("/home/glen/postdoc/menopause/data/follicles_wallace.csv")
+wallace[,"time"] = wallace[,"age"]
+wallace[,"s"]    = wallace[,"follicles"]
+
+agg0 = read.csv(sprintf("%s/data/nhanes_menopause_stats.csv",outputDir)) #log scale
+agg0[,"age"] = agg0[,"RIDAGEYR"]
+#agg0=subset(agg0,age>=20)
+
+aggs = read.csv(sprintf("%s/data/nhanes_menopause_knownstatus_stats.csv",outputDir)) #log scale
+aggs[,"age"] = aggs[,"RIDAGEYR"]
+aggsy = subset(aggs, menopause==0)
+aggs=subset(aggs,age>=20) #surprisingly not that different at younger ages
+aggs0=subset(aggs,menopause==0)
+
+pr0 = read.csv(sprintf("%s/data/nhanes_menopause_distribution.csv",outputDir))
+#s0 = Surv(pr0[,"t"],pr0[,"s"])
+
+hansen = read.csv(sprintf("%s/data/hansen_follicles.csv",outputDir))
+hansen[hansen[,"age"]=="<1 month","age"] = .5/12
+hansen[hansen[,"age"]=="3 months","age"] = 3/12
+hansen[,"age"] = as.numeric(hansen[,"age"])
+hansen[,"follicles"] = hansen[,"ngf_count"]/2 #per ovary
+hansen[,"time"] = hansen[,"age"]
+hansen[,"s"]    = hansen[,"follicles"]
+
+block = read.csv(sprintf("%s/data/block_follicles.csv",outputDir))
+block[,"age"] = block[,"age_years"]
+block[,"follicles"] = block[,"primordial_total"]/2 #per ovary
+block[,"time"] = block[,"age"]
+block[,"s"]    = block[,"follicles"]
+block[,"n"]    = block[,"growing_total"]
+
+
+mouse = read.csv(sprintf("%s/data/mouse_follicles.csv",outputDir))
+mouse[,"follicles"] = mouse[,"Non.growing.NOBOX."]
+mouse[,"s"] = mouse[,"follicles"]
+mouse[,"N"] = mouse[,"Growing.NOBOX."] 
+mouse[,"age"] = mouse[,"Age"]
+
+jones = read.csv(sprintf("%s/data/mouse_follicles_jones.csv",outputDir))
+jones[,"age"] = jones[,"age_days"]/30
+jones[,"follicles"] = jones[,"oocytes"]
+jones[,"s"] = jones[,"follicles"]
+
+mpr = read.csv(sprintf("%s/data/mouse_fertility.csv",outputDir))
+mpr[,"t"] = mpr[,"age"]
+mpr[,"s"] = mpr[,"fertility"]
+
+
+#follicle counts up to old ages
+lliberos=read.csv(sprintf("%s/data/lliberos_follicles.csv",outputDir))
+lliberos[,"age"] =lliberos[,"age_months"]
+lliberos[,"follicles"] = lliberos[,"primordial_mean"]
+lliberos[,"amh"] = lliberos[,"antral_mean"]
+#lliberos[,"amh"] = lliberos[,"antral_mean"]+lliberos[,"secondary_mean"] #idk about addition but...
+
+lliberos[,"p4"] = lliberos[,"corpora_lutea_mean"]
+
+dangelo = read.csv(sprintf("%s/data/mouse_follicles_dangelo.csv",outputDir))
+dangelo[,"age"] = dangelo[,"age"]/52*12
+#dangelo[,"follicles"] = dangelo[,"primordial"] # a little low
+dangelo[,"follicles"] = apply(dangelo[,c("primordial","primary")],1,sum)
+#dangelo[,"growing"] = apply(dangelo[,c("primary","secondary","antral")],1,sum) #looks just like gaylord
+dangelo[,"growing"] = apply(dangelo[,c("secondary","antral")],1,sum) #looks low
+dangelo[,"amh"] = dangelo[,"growing"]
+
+```
+
+```{r}
+#meta analysis model fit
+meta  = read.csv(sprintf("%s/data/kelsey_meta_amh_model_curve.csv",outputDir)) #ng/mL
+meta = subset(meta,age_years > -.001)
+hagen = read.csv(sprintf("%s/data/hagen2023_amh.csv",outputDir)) #pmol/L
+hagen[,"median"] = hagen[,"median"]/7.14
+hagen[,"q25"] = hagen[,"q25"]/7.14
+hagen[,"q75"] = hagen[,"q75"]/7.14
+
+plot(hagen[,"age"],hagen[,"median"]/hagen[1,"median"])
+
+plot(meta[,"age_years"],meta[,"AMH_ng_per_ml"]/meta[1,"AMH_ng_per_ml"])
+
+plot(LBXAMH~RIDAGEYR,aggsy,xlab="Age",ylab="ln(AMH)") #ng/mL
+lines(I(log(AMH_ng_per_ml)*.8)~age_years,meta)
+points(log(median)~age,hagen,col=4,pch=3)
+
+
+```
+
+initial slope should give us p ~ 0.074
+```{r}
+plot(log(follicles)~age,wallace,xlab="Age")
+m = lm(log(follicles)~age,subset(wallace, age < 30))
+abline(m,col="blue")
+print(summary(m))
+```
+```{r}
+file = sprintf("%s/inds_and_data.rds",outputDir)
+nboot=100
+load=T
+save=T
+if(file.exists(file) & load)
+{
+  print("loading file")
+  temp = readRDS(file)
+  TMRef = temp[["TMRef"]]
+  linds = temp[["inds"]]
+  gHData = temp[["hdata"]]
+  rm(temp)
+  
+} else
+{
+  stop("check shet3_model_fits_likelihood")
+}
+
+  
+  sref = Surv(TMRef[,"stop"],TMRef[,"status"])
+  plot(sref)
+  
+  library(KernSmooth)
+  sfref = survfit(sref~1)
+  href = locpoly(x=sfref$time,y=-sfref$surv,bandwidth = 1.5,drv=1)
+ # app=approxfun(x=href[["x"]],y=href[["y"]])
+  href = data.frame(t=href[["x"]],h=href[["y"]])
+  
+  ggplot(gHData,aes(x=RIDAGEYR,y=exp(LBXAMH)))+
+    geom_point()+
+    scale_y_log10()+annotation_logticks(sides='l')
+```
+
+#check for decent startpoints
+note: you should fix logrn (Defaults to log(100))
+```{r}
+basis="const"
+#paste(round(fit$par,3),collapse=",")
+if(basis=="const") 
+{
+  #par0=c(-1.408,9.955,0,-3.03,4.605,0,0,3.514,-0.695,-3.73,-0.812)
+  par0=c(-1.539,11.153,0,-3.592,4.605,0,0,4.027,-0.818,-3.065,-1.96) #post p-update
+} else if(basis=="linear")
+{
+  #par0=c(-1.857,10.751,0,-5.113,0.073,4.605,0,0,3.244,-0.408,-4.448,0.599)# pre-p update
+  par0=c(-1.909,11.005,0,-5.557,0.084,4.605,0,0,3.085,-0.248,-2.646,0.533) #post
+} else if(basis=="weibull")
+{
+  #par0=c(-1.812,10.553,0,-8.048,1.603,4.605,0,0,3.418,-0.675,-4.352,0.558)
+  par0=c(-1.812,10.553,0,-8.048,1.603,4.605,0,0,3.418,-0.675,-4.352+1.812,0.558) #post p-update
+} else if (basis=="spline")
+{
+  #par0=c(-1.917,11.546,0,-3.294,-0.584,-5.909,0.329,2.135,2.766,2.462,4.605,0,0,3.141,-0.15,-4.771,-0.115) #spline #crash
+    par0=c(-1.917,11.546,0,-3.294,-0.584,-5.909,0.329,2.135,2.766,2.462,4.605,0,0,3.141,-0.15,-4.771+1.917,-0.115) #post p-update
+} else if (basis=="polysp")
+{
+ # par0=
+} else par0=NULL
+  
+
+lb=par0-4
+ub=par0+4
+#par0[3] = log(1) #n=1
+lb[3]=par0[3] #fix n
+ub[3]=par0[3]
+fit = Fit.di(wallace,
+             hdata=subset(gHData,RIDAGEYR >= 6 & RIDAGEYR<=60),
+             ttedata=TMRef,
+             testData=list(data=wallace, ttedata=TMRef[1:100,], hdata=gHData[1:100,]), #just to check it works
+               lns0=12.7,lns0sd = sqrt(0.478^2-.15^2),
+               basis=basis,
+                par0=par0,lb=lb,ub=ub,
+               #fixedPar=c(logn=log(1),logrn=log(100)), #fixed pars #you must fix r0 since not identifiable #more compelx model
+              #fixedPar=c(logn=log(1),logrn=log(100),logrnt=0), #allows inhibin b
+              fixedPar=c(logn=log(1),logrn=log(100),logrnt=0,logrns=0), #base model
+             fixRise=F, #fix hyperPar[1] ?
+               checkDerivatives=TRUE,
+               #optimizer = c("NLOPT_LD_MMA"),maxeval=c(5e2),
+              optimizer = c("NLOPT_GN_MLSL","NLOPT_LD_MMA"),maxeval=c(2e2,2e2),
+                #optimizer = c("NLOPT_GN_MLSL","NLOPT_LD_LBFGS"),maxeval=c(2e2,2e2),
+               weights=c(1,1,1)/c(270,8000,4350), #NHANES dominates if no weights
+               #weights=c(1,1,1e-1),
+               hyperPar=c(0*log(2),14,log(1.4)), #makes a big difference :( #jeppesen math says log(2) for [1]; AMH fit yields c(14,1.4), kelsey fit yields c(12,2.7) for [2:3] (based on claude says try 13.5 and 2)
+               #hyperPar=c(log(1e-10),12.5,log(3)), #I prefer to drop infant & separately show it is/isn't correct
+             lossType="likelihood",
+               ageRange=c(20,60), #for agg0 #we have amh data until age 6
+               gridSize = 7,mc.cores=7
+               )
+```
+
+check if fit hit bounds
+```{r}
+ggplot(data.frame(par=names(fit$par),value=fit$par),aes(x=par,y=value))+
+  geom_point()+
+  geom_point(data=data.frame(par=names(fit$par),value=fit$lb),pch=2)+
+  geom_point(data=data.frame(par=names(fit$par),value=fit$ub),pch=6)+
+  theme_minimal()
+
+#plot(fit$par,xaxt='n',ylim=range(fit$par)+c(-1,1))
+#axis(1,1:length(fit$par),names(fit$par))
+#points(fit$lb,pch=2)
+#points(fit$ub,pch=6)
+```
+
+```{r}
+#pr = Predict.shet(fit[["par"]],basisFunctions=fit[["basisFunctions"]],
+#                  lns0=fit[["lns0"]],lns0sd=fit[["lns0sd"]],hyperPar=fit[["hyperPar"]])
+pr = Predict.di(fit=fit,gridSize=21)
+```
+
+```{r}
+ggplot(pr[[1]],aes(x=t,y=exp(lnrn)))+
+  geom_line()+
+  scale_y_log10()+annotation_logticks(sides='l')
+
+ggplot(pr[[1]],aes(x=t,y=exp(r)))+
+  geom_line()+
+  scale_y_log10()+annotation_logticks(sides='l')
+```
+
+
+```{r}
+ggplot(wallace,aes(x=age,y=follicles))+
+  geom_point()+
+  scale_y_log10(limits=c(100,NA))+annotation_logticks(sides="l")+
+  geom_line(data=pr[[1]],aes(x=t,y=exp(lns_cond)),col='blue')+ #conditional mean
+  geom_line(data=pr[[1]],aes(x=t,y=exp(lns_mean)),col='forestgreen',lty=2)+ #unconditional
+  theme_minimal()
+
+ggplot(subset(pr[[2]], weight > 1e-3),aes(x=t,y=exp(lns)))+
+  geom_point(data=wallace,aes(x=age,y=(follicles)),color='black',inherit.aes=F,size=.5)+
+  geom_line(aes(group=node,alpha=weight),col='blue')+
+  scale_y_log10(limits=c(10,NA))+annotation_logticks(sides="l")+
+  labs(x="Age",y=sprintf("Non-growing follicles"))+
+  theme_minimal()
+  
+
+BootSDSE = function(x,na.rm=T,nboot=100)
+{
+  s = numeric(nboot)
+  for (i in 1:nboot) s[i] = log(sd(sample(x,length(x),replace=T),na.rm=na.rm))
+  return(sd(s))
+}
+BootSkewSE = function(x,na.rm=T,nboot=100)
+{
+  s = numeric(nboot)
+  for (i in 1:nboot) s[i] = skew(sample(x,length(x),replace=T),na.rm=na.rm)
+  return(sd(s))
+}
+set.seed(1234)
+wallace[,"lns"] = log(wallace[,"follicles"])
+aggw = aggregate(wallace[,c("age","lns")],by=list(ageCut=cut(wallace[,"age"],seq(0,60,by=10))),mean,na.rm=T,drop=F)
+aggw[,"lns_sd"] = aggregate(wallace[,c("age","lns")],by=list(ageCut=cut(wallace[,"age"],seq(0,60,by=10))),sd,na.rm=T,drop=F)[,"lns"]
+
+aggw[,"lns_lnsd_se"] = aggregate(wallace[,c("age","lns")],by=list(ageCut=cut(wallace[,"age"],seq(0,60,by=10))),BootSDSE,na.rm=T,drop=F)[,"lns"]
+
+#temp = subset(lpop,model%in%shortList)
+#temp[,"model"] = factor(temp[,"model"],shortList,labels=names(shortList))
+
+ggplot(pr[[1]],aes(x=t,y=sqrt(lns_cond_sd^2+.15^2)))+
+  #geom_point(data=aggw,aes(x=age,y=lns_sd),color='black',inherit.aes=F)+
+  geom_pointrange(data=aggw,aes(x=age,y=lns_sd,ymin=exp(log(lns_sd)-lns_lnsd_se),ymax=exp(log(lns_sd)+lns_lnsd_se)),color='black',inherit.aes=F)+
+  geom_line(col="blue")+
+  scale_y_log10(limits=c(.4,2))+annotation_logticks(sides="l")+
+  labs(x="Age",y="NGF\n STD")+
+  theme_minimal(base_size=16)+
+  theme(axis.title.y=element_text(angle=0,vjust=.55),
+        legend.title=element_blank())
+
+sf = survfit(Surv(TMRef[,1],event=TMRef[,2])~1)
+
+ggplot(data.frame(t=sf$time,s=sf$surv),aes(x=t,y=s))+
+  geom_line()+
+  #scale_y_log10()+annotation_logticks(sides="l")+
+  geom_line(data=pr[[1]],aes(x=t,y=surv),col='blue',lty=2)+
+  theme_minimal()
+
+#AMH
+ggplot(pr[[1]],aes(x=t,y=exp(lnamh_obs)))+
+  geom_hline(yintercept=.02,lty=2)+ #detection limit
+  geom_line(aes(y=exp(lnamh_obs)))+
+  scale_y_log10()+annotation_logticks(sides="l")+
+  geom_point(data=agg0,aes(x=RIDAGEYR,y=exp(LBXAMH)),col='blue',lty=2)+
+  geom_point(data=meta,aes(x=age_years,y=AMH_ng_per_ml*.8),pch=".")+
+  geom_point(data=hagen,aes(x=age,y=median),col=4,pch=3)+
+  theme_minimal()
+
+
+ttest=seq(0,70,by=.1)
+ggplot(pr[[1]],aes(x=t,y=exp(r)))+
+  geom_line()+
+  geom_line(data=data.frame(t=ttest,y=exp(0.09*ttest)/300),aes(y=y),lty=2,col='grey')+
+  scale_y_log10()+annotation_logticks(sides="l")+
+  labs(x="Age",y="Aging rate per S")+
+  theme_minimal()
+
+#aging vs feedback removal
+plotdf = list()
+plotdf[[1]] = pr[[1]][,c("t","aging_rate","lns_mean")]
+plotdf[[1]][,"type"] = "aging"
+plotdf[[2]] = pr[[1]][,c("t","feedback_rate","lns_mean")]
+plotdf[[2]][,"type"] = "feedback"
+plotdf[[3]] = pr[[1]][,c("t","feedback_rate","lns_mean")]
+plotdf[[3]][,2] = plotdf[[1]][,2]+plotdf[[2]][,2]
+plotdf[[3]][,"type"] = "total"
+for (i in 1:length(plotdf)) colnames(plotdf[[i]]) = c("age","rate","lns","type")
+plotdf=do.call(rbind,plotdf)
+ggplot(plotdf,aes(x=age,y=rate*exp(-lns),color=type))+
+  geom_line()+
+  geom_line(data=data.frame(age=ttest,y=exp(0.09*ttest)/300),aes(y=y),lty=2,col='grey')+
+  scale_y_log10()+  annotation_logticks(sides='l')+
+  labs(x="Age",y="Loss rate per S")+
+  theme_minimal() 
+
+ggplot(plotdf,aes(x=age,y=rate/365.25,color=type))+
+  geom_line()+
+  geom_hline(yintercept=exp(exp(fit$par[1+3+length(fit$basisFunctions)]))/365.25,lty=2,col='grey')+
+  geom_hline(yintercept=1/28,lty=3,col='grey')+ #1/cycle
+  scale_y_log10(limits=c(.001,NA))+  annotation_logticks(sides='l')+
+  labs(x="Age",y="Loss rate (S/day)")+
+  theme_minimal() 
+```
+
+
+#bootstrap
+```{r}
+
+gPar=list(
+          load=TRUE,
+          save=TRUE,
+          nboot=100,
+          mc.cores=1,
+          hyperPar=c(0*log(2),14,log(1.4)),
+          lns0=12.7,
+          lns0sd=0.478,
+          noise=0.15,
+          weights=c(1,1,1)/c(270,8000,4350), #NHANES dominates if no weights
+          ageRange=c(20,60),
+          fixedPar=c(logn=log(1),logrn=log(100),logrnt=0,logrns=0), #base model, #you MUST fix rn (and probably n) #always supercedes other 'fix' params (fixHill, fixR0, fixRise)
+          fixHill=FALSE,
+          fixR0=FALSE,
+          fixRise=FALSE,
+          optimizer = c("NLOPT_GN_MLSL", "NLOPT_LD_MMA"),
+          maxeval=c(2e2,3e2),
+          lossType="likelihood",
+          gridSize=14,
+          conditionalMean=FALSE #########note#############
+          )
+
+#try locking in deltaRise
+fixDeltaRise=FALSE
+if(fixDeltaRise)
+{
+  gPar[["hyperPar"]][1]=log(2)
+  gPar[["fixedPar"]]["deltaRise"]=0
+}
+
+
+#based on Charleston there should be at least 0.1 error, maybe more like 0.15
+  #Charleston, J. S. et al. Estimating human ovarian non-growing follicle number: the application of modern stereology techniques to an old problem. Hum. Reprod. 22, 2103–2110 (2007).
+gPar[["lns0sd"]]=0.478
+gPar[["noise"]]=0.15
+```
+
+data and indices for repeatability / model comparison
+```{r}
+load=TRUE
+save=gPar[["save"]]
+nboot=gPar[["nboot"]]
+file = sprintf("%s/inds_and_data.rds",outputDir)
+v = c("LBXAMH","LBXFSH","LBXPG4")
+if(file.exists(file) & load)
+{
+  print("loading file")
+  temp = readRDS(file)
+  TMRef = temp[["TMRef"]]
+  linds = temp[["inds"]][1:nboot]
+  gHData = temp[["hdata"]]
+  #testhdata = temp[["testhdata"]]
+  rm(temp)
+} else
+{
+  stop("no data, load it") #done in shet4_model_fits_likelihood
+}
+
+```
+
+```{r}
+MCFUN = function(ind,fitPar,num.cores=1)
+  {
+
+    oobM = setdiff(1:nrow(TMRef), ind[[2]])
+    ttetrain = TMRef[ind[[2]],]
+    ttetest  = TMRef[oobM,]
+    htrain   = gHData[ind[[3]],]
+    oobH = setdiff(1:nrow(gHData), ind[[3]])
+    htest    = gHData[oobH,]
+    
+    sftrain = survfit(Surv(ttetrain[,"stop"],ttetrain[,"status"])~1)
+    sftrain = data.frame(t=sftrain$time,s=sftrain$surv)
+    sftest = survfit(Surv(ttetest[,"stop"],ttetest[,"status"])~1)
+    sftest = data.frame(t=sftest$time,s=sftest$surv)
+    
+    
+    oobW = setdiff(1:nrow(wallace), ind[[1]])
+    
+    
+
+    #print(head(sftrain))
+    #print(head(sftest))
+    
+
+    
+    lns0   = mean(log(subset(wallace[ind[[1]],,drop=F],age < 5)[,"follicles"]),na.rm=T)
+    lns0sd = sd(log(subset(wallace[ind[[1]],,drop=F],age < 5)[,"follicles"]),na.rm=T)
+    #if(is.na(lns0sd)) lns0sd = gPar[["lns0sd"]]
+    lns0sd=sqrt(pmax(fitPar[["noise"]]^2,lns0sd^2-fitPar[["noise"]]^2))
+    
+
+      op = try(Fit.di(wallace[ind[[1]],],
+                    ttedata=ttetrain,
+                    hdata=htrain,
+                    lns0=lns0,
+                    lns0sd = lns0sd,
+                    testData=list(data=wallace[oobW,], ttedata=ttetest, hdata=htest),
+                    lossType=fitPar[["lossType"]],
+                  basis=fitPar[["basis"]],
+                  par0=fitPar[["par0"]],lb=fitPar[["lb"]],ub=fitPar[["ub"]],
+                  fixedPar=fitPar[["fixedPar"]],
+                  fixHill =fitPar[["fixHill"]],
+                  fixR0   =fitPar[["fixR0"]],
+                  fixRise =fitPar[["fixRise"]],
+                  weights=fitPar[["weights"]],
+                  hyperPar=fitPar[["hyperPar"]],
+                  ageRange=fitPar[["ageRange"]],
+                  gridSize = fitPar[["gridSize"]],mc.cores=num.cores,
+                  basisPar=fitPar[["basisPar"]],
+               optimizer = fitPar[["optimizer"]],
+               maxeval=fitPar[["maxeval"]],
+               conditionalMean = fitPar[["conditionalMean"]]
+               ), 
+             silent = TRUE)
+    
+    
+    if (inherits(op, "try-error")) {
+      warning("fit failed: ", conditionMessage(attr(op, "condition")))
+      return(attr(op, "condition"))
+    }
+    
+    tt       = c(0, wallace[,"age"], sftrain[,"t"],sftest[,"t"],htrain[,"RIDAGEYR"],htest[,"RIDAGEYR"])
+    times    = sort(unique(tt))
+    timeInds = match(tt, times)
+    iW = timeInds[ind[[1]]+1]
+    iWTest=timeInds[oobW+1]
+    isfTrain=timeInds[1:nrow(sftrain)+nrow(wallace)+1]
+    isfTest=timeInds[1:nrow(sftest)+nrow(sftrain)+nrow(wallace)+1]
+    iH = timeInds[1:nrow(htrain)+nrow(sftest)+nrow(sftrain)+nrow(wallace)+1]
+    iHTest = timeInds[1:nrow(htest)+nrow(htrain)+nrow(sftest)+nrow(sftrain)+nrow(wallace)+1]
+    pr = try(Predict.di(fit=op,times=times), silent = TRUE)
+    if (inherits(pr, "try-error")) {
+      warning("predict failed: ", conditionMessage(attr(pr, "condition")))
+      return(attr(pr, "condition"))
+    }
+    
+    train_rmse = c(sqrt(mean((log(wallace[ind[[1]],"follicles"])-pr[["pop"]][iW,"lns_cond"])^2,na.rm=T)),
+             sqrt(mean((sftrain[,"s"]-pr[["pop"]][isfTrain,"surv"])^2,na.rm=T)),
+             sqrt(mean((htrain[,"LBXAMH"]-pr[["pop"]][iH,"lnamh_obs"])^2,na.rm=T))
+    )
+    
+
+    test_rmse = c(sqrt(mean((log(wallace[oobW,"follicles"])-pr[["pop"]][iWTest,"lns_cond"])^2,na.rm=T)),
+             sqrt(mean((sftest[,"s"]-pr[["pop"]][isfTest,"surv"])^2,na.rm=T)),
+             sqrt(mean((htest[,"LBXAMH"]-pr[["pop"]][iHTest,"lnamh_obs"])^2,na.rm=T))
+    )
+    
+    pred = pr[["pop"]]
+    
+    rmse632 = train_rmse*(1-0.632) + test_rmse*0.632
+    
+    #, pr=pr #big
+    return(list(par=op$par,loss=op$loss,testloss=op$test,train_rmse=train_rmse,test_rmse=test_rmse,rmse=rmse632,ind=ind,pred=pred))
+  }
+```
+
+```{r}
+#par0=c(-7.264,13.382,0,-2.244,4.605,0,0,-2.84,-1.584,-4.812) #const 
+par0=c(-1.408,9.955,0,-3.03,4.605,0,0,3.514,-0.695,-3.73+1.408,-0.812) #const
+lb=par0-3
+ub=par0+3
+lb[3]=par0[3] #lock down hill
+ub[3]=par0[3]
+
+fitPar = gPar
+#parameters you're changing: (must include basis)
+fitPar[["basis"]]    = "const"
+fitPar[["basisPar"]] = NULL
+fitPar[["par0"]]     = par0
+fitPar[["lb"]]       = lb
+fitPar[["ub"]]       = ub
+
+
+fix="none"
+f=character()
+if(!is.null(fitPar[["fixedPar"]]) & length(fitPar[["fixedPar"]]) > 0)
+{
+  f = names(fitPar[["fixedPar"]])
+  #drop ("log")
+  f = gsub("log","",f)
+}
+if(fitPar[["fixHill"]]) f = c(f,"n")
+if(fitPar[["fixR0"]]) f = c(f,"rn")
+if(fitPar[["fixRise"]]) f = c(f,"deltaRise")
+if(length(f)<1) 
+{
+  fix="none"
+} else fix = paste(f,collapse="_")
+if (fitPar[["conditionalMean"]]) 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+} else 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f_nocond",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+}
+
+file = sprintf("%s/results/di_model_ll_bootstrap_%s.rds",outputDir,rootName)
+infoFile =  sprintf("%s/results/di_model_ll_bootstrap_%s_info.rds",outputDir,rootName)
+load=fitPar[["load"]]
+save=fitPar[["save"]]
+mc.cores=fitPar[["mc.cores"]] #nolo #16 #yolo
+basis=fitPar[["basis"]]
+
+if(file.exists(file) & load)
+{
+  res = readRDS(file)
+  resInfo = readRDS(infoFile)
+} else
+{
+  library(parallel)
+  library(survival)
+
+  
+  res = mclapply(X = linds,FUN = MCFUN,mc.cores=mc.cores,fitPar=fitPar,num.cores=1+6*(mc.cores <= 1))
+  resInfo = list(linds=linds,TMRef=TMRef,wallace=wallace,MCFUN=MCFUN,basis=basis,fitPar=fitPar,gPar=gPar)    
+  if(save) 
+  {
+    saveRDS(res,file)
+    saveRDS(resInfo,infoFile)
+  }
+}
+```
+
+linear
+```{r}
+par0=c(-1.857,10.751,0,-5.113,0.073,4.605,0,0,3.244,-0.408,-4.448+1.857,0.599) #linear
+lb=par0-3
+ub=par0+3
+lb[3]=par0[3] #lock down hill
+ub[3]=par0[3]
+
+fitPar = gPar
+#parameters you're changing: (must include basis)
+fitPar[["basis"]]    = "linear"
+fitPar[["basisPar"]] = NULL
+fitPar[["par0"]]     = par0
+fitPar[["lb"]]       = lb
+fitPar[["ub"]]       = ub
+
+#give b01 reasonable range
+fitPar[["lb"]][5] = -.1
+fitPar[["ub"]][5] = fitPar[["par0"]][5]+.5 #b01  #range should be ~1/10 others
+
+
+fix="none"
+f=character()
+if(!is.null(fitPar[["fixedPar"]]) & length(fitPar[["fixedPar"]]) > 0)
+{
+  f = names(fitPar[["fixedPar"]])
+  #drop ("log")
+  f = gsub("log","",f)
+}
+if(fitPar[["fixHill"]]) f = c(f,"n")
+if(fitPar[["fixR0"]]) f = c(f,"rn")
+if(fitPar[["fixRise"]]) f = c(f,"deltaRise")
+if(length(f)<1) 
+{
+  fix="none"
+} else fix = paste(f,collapse="_")
+if (fitPar[["conditionalMean"]]) 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+} else 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f_nocond",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+}
+
+file = sprintf("%s/results/di_model_ll_bootstrap_%s.rds",outputDir,rootName)
+infoFile =  sprintf("%s/results/di_model_ll_bootstrap_%s_info.rds",outputDir,rootName)
+load=fitPar[["load"]]
+save=fitPar[["save"]]
+mc.cores=fitPar[["mc.cores"]] #nolo #16 #yolo
+basis=fitPar[["basis"]]
+
+if(file.exists(file) & load)
+{
+  res = readRDS(file)
+  resInfo = readRDS(infoFile)
+} else
+{
+  library(parallel)
+  library(survival)
+
+    res = mclapply(X = linds,FUN = MCFUN,mc.cores=mc.cores,fitPar=fitPar,num.cores=1+6*(mc.cores <= 1))
+  resInfo = list(linds=linds,TMRef=TMRef,wallace=wallace,MCFUN=MCFUN,basis=basis,fitPar=fitPar,gPar=gPar)    
+  if(save) 
+  {
+    saveRDS(res,file)
+    saveRDS(resInfo,infoFile)
+  }
+}
+```
+
+
+linear - fixed n_m=1
+```{r}
+par0=c(-1.857,10.751,0,-5.113,0.073,4.605,0,0,3.244,log(1),-4.448+1.857,0.599) #linear
+lb=par0-3
+ub=par0+3
+lb[3]=par0[3] #lock down hill
+ub[3]=par0[3]
+
+fitPar = gPar
+#parameters you're changing: (must include basis)
+fitPar[["basis"]]    = "linear"
+fitPar[["basisPar"]] = NULL
+fitPar[["par0"]]     = par0
+fitPar[["lb"]]       = lb
+fitPar[["ub"]]       = ub
+
+#give b01 reasonable range
+fitPar[["lb"]][5] = -.1
+fitPar[["ub"]][5] = fitPar[["par0"]][5]+.5 #b01  #range should be ~1/10 others
+
+fitPar[["fixedPar"]][["logsc"]]=log(1)
+
+fix="none"
+f=character()
+if(!is.null(fitPar[["fixedPar"]]) & length(fitPar[["fixedPar"]]) > 0)
+{
+  f = names(fitPar[["fixedPar"]])
+  #drop ("log")
+  f = gsub("log","",f)
+}
+if(fitPar[["fixHill"]]) f = c(f,"n")
+if(fitPar[["fixR0"]]) f = c(f,"rn")
+if(fitPar[["fixRise"]]) f = c(f,"deltaRise")
+if(length(f)<1) 
+{
+  fix="none"
+} else fix = paste(f,collapse="_")
+if (fitPar[["conditionalMean"]]) 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+} else 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f_nocond",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+}
+
+file = sprintf("%s/results/di_model_ll_bootstrap_%s.rds",outputDir,rootName)
+infoFile =  sprintf("%s/results/di_model_ll_bootstrap_%s_info.rds",outputDir,rootName)
+load=fitPar[["load"]]
+save=fitPar[["save"]]
+mc.cores=fitPar[["mc.cores"]] #nolo #16 #yolo
+basis=fitPar[["basis"]]
+
+if(file.exists(file) & load)
+{
+  res = readRDS(file)
+  resInfo = readRDS(infoFile)
+} else
+{
+  library(parallel)
+  library(survival)
+
+    res = mclapply(X = linds,FUN = MCFUN,mc.cores=mc.cores,fitPar=fitPar,num.cores=1+6*(mc.cores <= 1))
+  resInfo = list(linds=linds,TMRef=TMRef,wallace=wallace,MCFUN=MCFUN,basis=basis,fitPar=fitPar,gPar=gPar)    
+  if(save) 
+  {
+    saveRDS(res,file)
+    saveRDS(resInfo,infoFile)
+  }
+}
+```
+
+
+weibull
+```{r}
+par0=c(-1.812,10.553,0,-8.048,1.603,4.605,0,0,3.418,-0.675,-4.352+1.812,0.558) #weibull
+lb=par0-3
+ub=par0+3
+lb[3]=par0[3] #lock down hill
+ub[3]=par0[3]
+
+fitPar = gPar
+#parameters you're changing: (must include basis)
+fitPar[["basis"]]    = "weibull"
+fitPar[["basisPar"]] = NULL
+fitPar[["par0"]]     = par0
+fitPar[["lb"]]       = lb
+fitPar[["ub"]]       = ub
+
+
+fix="none"
+f=character()
+if(!is.null(fitPar[["fixedPar"]]) & length(fitPar[["fixedPar"]]) > 0)
+{
+  f = names(fitPar[["fixedPar"]])
+  #drop ("log")
+  f = gsub("log","",f)
+}
+if(fitPar[["fixHill"]]) f = c(f,"n")
+if(fitPar[["fixR0"]]) f = c(f,"rn")
+if(fitPar[["fixRise"]]) f = c(f,"deltaRise")
+if(length(f)<1) 
+{
+  fix="none"
+} else fix = paste(f,collapse="_")
+if (fitPar[["conditionalMean"]]) 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+} else 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f_nocond",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+}
+
+file = sprintf("%s/results/di_model_ll_bootstrap_%s.rds",outputDir,rootName)
+infoFile =  sprintf("%s/results/di_model_ll_bootstrap_%s_info.rds",outputDir,rootName)
+load=fitPar[["load"]]
+save=fitPar[["save"]]
+mc.cores=fitPar[["mc.cores"]] #nolo #16 #yolo
+basis=fitPar[["basis"]]
+
+if(file.exists(file) & load)
+{
+  res = readRDS(file)
+  resInfo = readRDS(infoFile)
+} else
+{
+  library(parallel)
+  library(survival)
+
+  
+    res = mclapply(X = linds,FUN = MCFUN,mc.cores=mc.cores,fitPar=fitPar,num.cores=1+6*(mc.cores <= 1))
+  resInfo = list(linds=linds,TMRef=TMRef,wallace=wallace,MCFUN=MCFUN,basis=basis,fitPar=fitPar,gPar=gPar)    
+  if(save) 
+  {
+    saveRDS(res,file)
+    saveRDS(resInfo,infoFile)
+  }
+}
+```
+
+
+spline
+```{r}
+par0= c(-1.917,11.546,0,-3.294,-0.584,-5.909,0.329,2.135,2.766,2.462,4.605,0,0,3.141,-0.15,-4.771+1.9,-0.115) #spline
+lb=par0-3
+ub=par0+3
+lb[3]=par0[3] #lock down hill
+ub[3]=par0[3]
+
+fitPar = gPar
+#parameters you're changing: (must include basis)
+fitPar[["basis"]]    = "spline"
+fitPar[["basisPar"]] = NULL
+fitPar[["par0"]]     = par0
+fitPar[["lb"]]       = lb
+fitPar[["ub"]]       = ub
+
+
+fix="none"
+f=character()
+if(!is.null(fitPar[["fixedPar"]]) & length(fitPar[["fixedPar"]]) > 0)
+{
+  f = names(fitPar[["fixedPar"]])
+  #drop ("log")
+  f = gsub("log","",f)
+}
+if(fitPar[["fixHill"]]) f = c(f,"n")
+if(fitPar[["fixR0"]]) f = c(f,"rn")
+if(fitPar[["fixRise"]]) f = c(f,"deltaRise")
+if(length(f)<1) 
+{
+  fix="none"
+} else fix = paste(f,collapse="_")
+if (fitPar[["conditionalMean"]]) 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+} else 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f_nocond",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+}
+
+file = sprintf("%s/results/di_model_ll_bootstrap_%s.rds",outputDir,rootName)
+infoFile =  sprintf("%s/results/di_model_ll_bootstrap_%s_info.rds",outputDir,rootName)
+load=fitPar[["load"]]
+save=fitPar[["save"]]
+mc.cores=fitPar[["mc.cores"]] #nolo #16 #yolo
+basis=fitPar[["basis"]]
+
+if(file.exists(file) & load)
+{
+  res = readRDS(file)
+  resInfo = readRDS(infoFile)
+} else
+{
+  library(parallel)
+  library(survival)
+
+    res = mclapply(X = linds,FUN = MCFUN,mc.cores=mc.cores,fitPar=fitPar,num.cores=1+6*(mc.cores <= 1))
+  resInfo = list(linds=linds,TMRef=TMRef,wallace=wallace,MCFUN=MCFUN,basis=basis,fitPar=fitPar,gPar=gPar)    
+  if(save) 
+  {
+    saveRDS(res,file)
+    saveRDS(resInfo,infoFile)
+  }
+}
+```
+
+linear no feedback (p=0)
+```{r}
+par0=c(-1.857,10.751,0,-5.113,0.073,4.605,0,0,3.244,-0.408,-4.448+1.857,0.599) #linear
+lb=par0-3
+ub=par0+3
+lb[3]=par0[3] #lock down hill
+ub[3]=par0[3]
+
+fitPar = gPar
+#parameters you're changing: (must include basis)
+fitPar[["basis"]]    = "linear"
+fitPar[["basisPar"]] = NULL
+fitPar[["par0"]]     = par0
+fitPar[["lb"]]       = lb
+fitPar[["ub"]]       = ub
+fitPar[["fixedPar"]]["logp"] = -1e3 #very small feedback
+
+#give b01 reasonable range
+fitPar[["lb"]][5] = -.1
+fitPar[["ub"]][5] = fitPar[["par0"]][5]+.5 #b01  #range should be ~1/10 others
+
+
+fix="none"
+f=character()
+if(!is.null(fitPar[["fixedPar"]]) & length(fitPar[["fixedPar"]]) > 0)
+{
+  f = names(fitPar[["fixedPar"]])
+  #drop ("log")
+  f = gsub("log","",f)
+}
+if(fitPar[["fixHill"]]) f = c(f,"n")
+if(fitPar[["fixR0"]]) f = c(f,"rn")
+if(fitPar[["fixRise"]]) f = c(f,"deltaRise")
+if(length(f)<1) 
+{
+  fix="none"
+} else fix = paste(f,collapse="_")
+if (fitPar[["conditionalMean"]]) 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+} else 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f_nocond",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+}
+
+file = sprintf("%s/results/di_model_ll_bootstrap_%s.rds",outputDir,rootName)
+infoFile =  sprintf("%s/results/di_model_ll_bootstrap_%s_info.rds",outputDir,rootName)
+load=fitPar[["load"]]
+save=fitPar[["save"]]
+mc.cores=fitPar[["mc.cores"]] #nolo #16 #yolo
+basis=fitPar[["basis"]]
+
+if(file.exists(file) & load)
+{
+  res = readRDS(file)
+  resInfo = readRDS(infoFile)
+} else
+{
+  library(parallel)
+  library(survival)
+
+    res = mclapply(X = linds,FUN = MCFUN,mc.cores=mc.cores,fitPar=fitPar,num.cores=1+6*(mc.cores <= 1))
+  resInfo = list(linds=linds,TMRef=TMRef,wallace=wallace,MCFUN=MCFUN,basis=basis,fitPar=fitPar,gPar=gPar)    
+  if(save) 
+  {
+    saveRDS(res,file)
+    saveRDS(resInfo,infoFile)
+  }
+}
+```
+
+
+
+linear no feedback - very large k
+```{r}
+par0=c(-1.857,10.751,0,-5.113,0.073,4.605,0,0,3.244,-0.408,-4.448+1.857,0.599) #linear
+lb=par0-3
+ub=par0+3
+lb[3]=par0[3] #lock down hill
+ub[3]=par0[3]
+
+fitPar = gPar
+#parameters you're changing: (must include basis)
+fitPar[["basis"]]    = "linear"
+fitPar[["basisPar"]] = NULL
+fitPar[["par0"]]     = par0
+fitPar[["lb"]]       = lb
+fitPar[["ub"]]       = ub
+fitPar[["fixedPar"]]["k"] = 1e4 #very large k -> no feedback signal / no amh
+
+#give b01 reasonable range
+fitPar[["lb"]][5] = -.1
+fitPar[["ub"]][5] = fitPar[["par0"]][5]+.5 #b01  #range should be ~1/10 others
+
+
+fix="none"
+f=character()
+if(!is.null(fitPar[["fixedPar"]]) & length(fitPar[["fixedPar"]]) > 0)
+{
+  f = names(fitPar[["fixedPar"]])
+  #drop ("log")
+  f = gsub("log","",f)
+}
+if(fitPar[["fixHill"]]) f = c(f,"n")
+if(fitPar[["fixR0"]]) f = c(f,"rn")
+if(fitPar[["fixRise"]]) f = c(f,"deltaRise")
+if(length(f)<1) 
+{
+  fix="none"
+} else fix = paste(f,collapse="_")
+if (fitPar[["conditionalMean"]]) 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+} else 
+{
+  rootName = sprintf("%s_fix%s_noise%.0f_nocond",fitPar[["basis"]],fix,fitPar[["noise"]]*100)
+}
+
+file = sprintf("%s/results/di_model_ll_bootstrap_%s.rds",outputDir,rootName)
+infoFile =  sprintf("%s/results/di_model_ll_bootstrap_%s_info.rds",outputDir,rootName)
+load=fitPar[["load"]]
+save=fitPar[["save"]]
+mc.cores=fitPar[["mc.cores"]] #nolo #16 #yolo
+basis=fitPar[["basis"]]
+
+if(file.exists(file) & load)
+{
+  res = readRDS(file)
+  resInfo = readRDS(infoFile)
+} else
+{
+  library(parallel)
+  library(survival)
+
+    res = mclapply(X = linds,FUN = MCFUN,mc.cores=mc.cores,fitPar=fitPar,num.cores=1+6*(mc.cores <= 1))
+  resInfo = list(linds=linds,TMRef=TMRef,wallace=wallace,MCFUN=MCFUN,basis=basis,fitPar=fitPar,gPar=gPar)    
+  if(save) 
+  {
+    saveRDS(res,file)
+    saveRDS(resInfo,infoFile)
+  }
+}
+```

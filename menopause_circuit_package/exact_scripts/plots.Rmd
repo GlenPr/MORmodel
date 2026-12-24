@@ -1,0 +1,4233 @@
+---
+title: "Plots"
+output: html_notebook
+---
+
+Glen Oct 2026
+
+-save figure data elsewhere and make plots here
+
+
+```{r}
+library(ggplot2)
+library(gridExtra)
+library(GGally)
+library(survival)
+library(dplyr)
+library(deSolve)
+library(scico)
+library(mgcv)
+#library(gsignal) #for welch;'s method (spectral density)
+outputDir = "/home/glen/postdoc/menopause_circuit"
+gRootDir = "/home/glen/R/r_scripts"  #where scripts are
+#outputDir ="C:/postdoc/menopause_circuit"
+#gRootDir = "C:/Users/Glen/OneDrive - Dalhousie University/Documents"
+
+source(sprintf("%s/main.R",gRootDir),verbose=0)
+source(sprintf("%s/menopause_circuit.R",outputDir),verbose=0)
+
+source(sprintf("%s/shet3.R",outputDir),verbose=0)
+source(sprintf("%s/di_model.R",outputDir),verbose=0)
+```
+
+globals
+```{r}
+gNErr=1.96 #scale of error bars
+gBaseSize=20
+```
+
+#nhanes data
+```{r}
+agg0 = read.csv(sprintf("%s/data/nhanes_menopause_stats.csv",outputDir)) #log scale
+agg0[,"age"] = agg0[,"RIDAGEYR"]
+#agg0=subset(agg0,age>=20)
+
+  
+
+
+sf =   read.csv(sprintf("%s/data/nhanes_menopause_times.csv",outputDir))
+
+
+```
+
+#nhanes stats
+```{r}
+file = sprintf("%s/inds_and_data.rds",outputDir)
+nboot=100
+load=T
+save=T
+if(file.exists(file) & load)
+{
+  print("loading file")
+  temp = readRDS(file)
+  TMRef = temp[["TMRef"]]
+  gHData = temp[["hdata"]]
+  rm(temp)
+  
+} 
+gHData[,"age"] = gHData[,"RIDAGEYR"]
+gHData[,"lnamh"]    = gHData[,"LBXAMH"]
+
+
+
+load=T
+save=T
+file=sprintf("%s/results/nhanes_boot.csv",outputDir)
+
+if(file.exists(file)&load)
+{
+  aggn=read.csv(file)
+} else
+{
+  BootSDSE = function(x,na.rm=T,nboot=1000)
+  {
+    s = numeric(nboot)
+    for (i in 1:nboot) s[i] = log(sd(sample(x,length(x),replace=T),na.rm=na.rm))
+    return(mad(s,na.rm=na.rm))
+  }
+
+  ageCuts=seq(20,60,by=5)
+
+  aggn = aggregate(gHData[,c("age","lnamh")],by=list(ageCut=cut(gHData[,"age"],ageCuts)),mean,na.rm=T,drop=F)
+  aggn[,"lnamh_sd"] = aggregate(gHData[,c("age","lnamh")],by=list(ageCut=cut(gHData[,"age"],ageCuts)),sd,na.rm=T,drop=F)[,"lnamh"]
+
+  aggn[,"lnamh_lnsd_se"] = aggregate(gHData[,c("age","lnamh")],by=list(ageCut=cut(gHData[,"age"],ageCuts)),BootSDSE,na.rm=T,drop=F)[,"lnamh"]
+  
+  aggn[,"lnamh_sdlow"] = exp(log(aggn[,"lnamh_sd"])-aggn[,"lnamh_lnsd_se"])
+  aggn[,"lnamh_sdhigh"] = exp(log(aggn[,"lnamh_sd"])+aggn[,"lnamh_lnsd_se"])
+  
+
+
+if(save)
+{
+  write.csv(aggn,file,row.names=F)
+}
+}
+
+```
+
+```{r}
+library(survPen)
+nhanes = read.csv(sprintf("%s/data/nhanes_brief.csv",outputDir),row.names=1)
+nhanes = subset(nhanes,is.na(had_hysterectomy) | had_hysterectomy==0)
+
+s =MakeS(nhanes,maxAge=65,noise=0)
+rawSF = survfit(s~1)
+temp = data.frame(t=s[,1],status=s[,2])
+temp = subset(temp,!is.na(t) & !is.na(status))
+fit = survPen(~smf(t),data=temp,t1=t,event=status)
+spMeno = data.frame(t=seq(0,100,by=.1))
+pred = predict(fit,spMeno)
+cols = c("haz","haz.inf","haz.sup","surv","surv.inf","suv.sup")
+for (i in 1:length(cols)) spMeno[,cols[i]] = pred[[cols[i]]]
+spMeno[,"p"] = spMeno[,"haz"]*spMeno[,"surv"]
+
+plot(s)
+lines(surv~t,spMeno,col=2,lwd=2)
+
+plot(s~t,sf)
+lines(surv~t,spMeno,col=2,lwd=2)
+
+#plot(sf[-1,"t"],-diff(sf[,"s"])/diff(sf[,"t"]))
+#lines(I(haz*surv)~stop,spMeno,col=2,lwd=2)
+```
+
+#wallace stats
+```{r}
+wallace = read.csv("/home/glen/postdoc/menopause/data/follicles_wallace.csv")
+wallace[,"time"] = wallace[,"age"]
+wallace[,"s"]    = wallace[,"follicles"]
+wallace[,"lns"]    = log(wallace[,"s"])
+
+load=T
+save=T
+file=sprintf("%s/results/wallace_boot.csv",outputDir)
+
+if(file.exists(file)&load)
+{
+  aggw=read.csv(file)
+} else
+{
+  BootSDSE = function(x,na.rm=T,nboot=1000)
+  {
+    s = numeric(nboot)
+    for (i in 1:nboot) s[i] = log(sd(sample(x,length(x),replace=T),na.rm=na.rm))
+    return(mad(s,na.rm=na.rm))
+  }
+  BootSkewSE = function(x,na.rm=T,nboot=1000)
+  {
+    s = numeric(nboot)
+    for (i in 1:nboot) s[i] = skew(sample(x,length(x),replace=T),na.rm=na.rm)
+    return(mad(s,na.rm=na.rm))
+  }
+  set.seed(1234)
+
+  wallace[,"lns"] = log(wallace[,"follicles"])
+
+  aggw = aggregate(wallace[,c("age","lns")],by=list(ageCut=cut(wallace[,"age"],seq(0,60,by=10))),mean,na.rm=T,drop=F)
+  aggw[,"lns_sd"] = aggregate(wallace[,c("age","lns")],by=list(ageCut=cut(wallace[,"age"],seq(0,60,by=10))),sd,na.rm=T,drop=F)[,"lns"]
+
+  aggw[,"lns_lnsd_se"] = aggregate(wallace[,c("age","lns")],by=list(ageCut=cut(wallace[,"age"],seq(0,60,by=10))),BootSDSE,na.rm=T,drop=F)[,"lns"]
+  
+  aggw[,"lns_sdlow"] = exp(log(aggw[,"lns_sd"])-aggw[,"lns_lnsd_se"])
+  aggw[,"lns_sdhigh"] = exp(log(aggw[,"lns_sd"])+aggw[,"lns_lnsd_se"])
+  
+      aggw[,"lns_lnskew"] = aggregate(wallace[,c("age","lns")],by=list(ageCut=cut(wallace[,"age"],seq(0,60,by=10))),skew,na.rm=T,drop=F)[,"lns"]
+
+    aggw[,"lns_lnskew_se"] = aggregate(wallace[,c("age","lns")],by=list(ageCut=cut(wallace[,"age"],seq(0,60,by=10))),BootSkewSE,na.rm=T,drop=F)[,"lns"]
+
+
+if(save)
+{
+  write.csv(aggw,file,row.names=F)
+}
+}
+
+```
+
+#model plots
+```{r}
+expLogLoc=TRUE  #older runs need this for compatbility (TRUE for old)
+model="linear"
+noAMH = FALSE #amh not used in fit #fits but annoying to scale
+condMean=TRUE
+rootName=NULL
+noise=.15
+if(condMean)
+{
+  rootName=sprintf("di_model_ll_bootstrap_%s_fixn_rn_rnt_rns_noise%.0f",model,noise*100)
+} else
+{
+  rootName=sprintf("di_model_ll_bootstrap_%s_fixn_rn_rnt_rns_noise%_nocond.0f",model,noise*100)
+}
+bs     = readRDS(sprintf("%s/results/%s.rds",outputDir,rootName))
+bsinfo = readRDS(sprintf("%s/results/%s_info.rds",outputDir,rootName))
+
+
+mpar  = matrix(NA,nrow=length(bs),ncol=length(bs[[1]]$par))
+colnames(mpar)=names(bs[[1]]$par)
+ms0 = matrix(NA,nrow=length(bs),ncol=2)
+colnames(ms0)=c("lns0","lns0sd")
+testrmse = matrix(NA,nrow=length(bs),ncol=3)
+trainrmse = matrix(NA,nrow=length(bs),ncol=3)
+for (i in 1:length(bs))
+{
+  mpar[i,] = bs[[i]]$par
+  
+  
+  ms0[i,1] = bs[[i]][["pred"]][1,"lns_mean"]
+  ms0[i,2] = bs[[i]][["pred"]][1,"lns_sd"]
+  
+  testrmse[i,]=bs[[i]][["test_rmse"]]
+  trainrmse[i,]=bs[[i]][["train_rmse"]]
+}
+
+  #if(expLogLoc) mpar[,"logloc"] = exp(mpar[,"logloc"]) #for backwards compatibility
+
+#print("dropping bad fits:")
+#print("b02 < 0:")
+#print(sum(mpar[,"b02"] < 0))
+#logi = mpar[,"b02"] < 0
+#mpar[logi,]=NA
+
+gBasisFunctions=PrepBasisFunctions(bsinfo[["fitPar"]][["basis"]])
+gHyperPar=bsinfo[["fitPar"]][["hyperPar"]]
+glns0=median(ms0[,1])
+glns0sd=median(ms0[,2])
+```
+
+
+
+#parameter correlations - identifiability
+```{r}
+library(MASS)
+#loglocNm = "logloc" #old name
+loglocNm = "menoloc" #new name
+
+transPar=mpar
+transPar[,"b02"] = log(transPar[,"b02"])
+colnames(transPar)= gsub("b02","logalpha",colnames(transPar))
+colnames(transPar)= gsub("b01","logA",colnames(transPar))
+colnames(transPar)= gsub("b02","logb02",colnames(transPar))
+#colnames(transPar)=gsub("k","logk",colnames(transPar))
+colnames(transPar)=gsub(loglocNm,"logkm",colnames(transPar))
+colnames(transPar)=gsub("logsc","nm",colnames(transPar))
+colnames(transPar)=gsub("amhsc","nm",colnames(transPar))
+colnames(transPar)=gsub("deltaRise","logg0",colnames(transPar))
+
+v = setdiff(colnames(transPar),names(bsinfo[["fitPar"]][["fixedPar"]]))
+C=cov(transPar[,v]) #drop fixed ones
+
+print(round(cov2cor(C),2))
+
+TilePlot(cov2cor(C),addText=T)
+
+e = eigen(C)
+
+plot(sd(e[[1]]))
+
+ge = ggplot(data.frame(eigen=e[[1]],n=1:length(e[[1]])),aes(x=n,y=sqrt(abs(eigen))))+
+  geom_point()+
+  geom_smooth(col='blue')+
+  scale_y_log10()+annotation_logticks(sides='l')+
+  labs(x="Eigenvalue",y=bquote(sqrt("Magnitude")),title="Eigenspectrum")+
+  theme_classic(base_size=16)+
+  theme(title=element_text(size=12))
+
+
+
+#pairs
+addLines = F #adds lines for parameter ranges
+addEllipse=TRUE
+contourRange=1.96
+#contourRadius = c(qnorm(0.975),qnorm(diff(pnorm(c(-1,1)))))   # ellipse whose x/y shadow is exactly median +/- 1.96*mad
+contourRadius=qnorm(0.975)
+angle = seq(0, 2*pi, length.out=200)
+g = list()
+temp = data.frame(transPar)
+ind=1
+for (i in 1:length(v))
+{
+  temp[,"x"] = transPar[,v[i]]
+  medx = median(temp[,"x"],na.rm=T)
+  madx = mad(temp[,"x"],na.rm=T)
+  xtest=seq(medx-contourRange*madx,medx+contourRange*madx,length=51)
+  xnm = v[i]
+  #xnm=gsub("k","logk",xnm)
+  #xnm=gsub(loglocNm,"logk'",xnm)
+  #xnm=gsub("logsc","nm",xnm)
+  for (j in i:length(v))
+  {
+    if(i==j) next
+    temp[,"y"] = transPar[,v[j]]
+    
+    ynm = v[j]
+    #ynm=gsub("k","logk",ynm)
+    #ynm=gsub(loglocNm,"logk'",ynm)
+    #ynm=gsub("logsc","nm",ynm)
+    
+    medy = median(temp[,"y"],na.rm=T)
+    mady = mad(temp[,"y"],na.rm=T)
+    ytest=seq(medy-contourRange*mady,medy+contourRange*mady,length=51)
+    
+    #estimated contour
+    #rho = cor(temp[,"x"],temp[,"y"],use='complete',method='spearman')
+    #Sigma = diag(1,nrow=2,ncol=2)
+    #Sigma[1,2] = rho
+    #Sigma[2,1]= rho
+    #Sigma = Sigma*outer(c(madx,mady),c(madx,mady))
+    #error contours that we'll report
+      #idea is to see if these line up with empirical contours
+    #errorCont = data.frame(expand.grid(x=xtest,y=ytest,z=NA,type="Error Interval"))
+    #errorCont[,"z"] = mvtnorm::dmvnorm(errorCont[,c("x","y")], mean = c(medx,medy), sigma = Sigma)
+    #robust Gaussian: median, mad, Spearman converted to Pearson
+    rho = 2*sin(pi/6*cor(temp[,"x"],temp[,"y"],use='complete',method='spearman'))
+    Sigma = diag(c(madx,mady)) %*% matrix(c(1,rho,rho,1),2) %*% diag(c(madx,mady))
+    
+
+    
+    temp[,"z"] = NA
+    temp[,"type"]="Bootstrap"
+    g[[ind]] = ggplot(rbind(temp[,c("x","y","z","type")]),aes(x=x,y=y,colour=type,shape=type))+
+      #geom_path(data=errorEllipse)+
+      #geom_contour(data=errorCont,aes(z=z))+
+      geom_density_2d(data=temp)+
+      geom_point(data=temp)+
+      labs(x=xnm,y=ynm,title="",colour="",linetype="",shape="")+
+      theme_classic()
+    
+    if(addEllipse)
+    {
+          #error ellipse that we'll report, drawn exactly
+
+      for (jj in 1:length(contourRadius))
+      {
+        errorEllipse = data.frame(t(c(medx,medy) + t(chol(Sigma)) %*% rbind(cos(angle),sin(angle))*contourRadius[jj]))
+    names(errorEllipse ) = c("x","y")
+    
+      errorEllipse [,"type"]="Error interval"
+      
+      g[[ind]]=g[[ind]] +geom_path(data=errorEllipse,size=1)
+      }
+
+    }
+    
+    if(addLines)
+    {
+      g[[ind]]=g[[ind]] + geom_vline(xintercept=medx-1.96*madx)+ geom_vline(xintercept=medx+1.96*madx)
+        g[[ind]]=g[[ind]] + geom_hline(yintercept=medy-1.96*mady) + geom_hline(yintercept=medy+1.96*mady)
+    }
+    
+    ind=ind+1
+  }
+}
+
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/parameter_eigenspectrum_%s.pdf",outputDir,model),ge,width=8,height=6)
+  
+
+  
+  library(cowplot)
+  gleg = ggdraw(get_legend(g[[1]]))
+  for (i in 1:length(g)) g[[i]] = g[[i]]+theme(legend.position="none")+ggtitle(sprintf("%d.",i)) #ggtitle(sprintf("%s.",LETTERS[i]))
+  j=length(g)
+  g[[length(g)+1]]=gleg
+  
+  #g[[length(g)+1]]=ge+ggtitle(sprintf("%s. Eigenspectrum",LETTERS[j+1]))
+  #g[[length(g)+1]]=ge+ggtitle(sprintf("%d. Eigenspectrum",j+1))
+  
+  nrow=ceiling(sqrt(length(g)))
+  ncol=1
+  while(ncol*nrow < length(g)) ncol=ncol+1
+  ggsave(sprintf("%s/results/figure_panels/parameter_contours_bootstrap_%s.pdf",outputDir,model),marrangeGrob(g,nrow=nrow,ncol=ncol,top=NULL),width=16*ncol/nrow,height=16)
+  
+  ggsave(sprintf("%s/results/figure_panels/parameter_contours_bootstrap_%s.jpeg",outputDir,model),marrangeGrob(g,nrow=nrow,ncol=ncol,top=NULL),width=16*ncol/nrow,height=16)
+}
+```
+what if it's just correlations via nonzero start?
+-convert b01 and b02 into centered versions given a t0
+exp(b01+b02*t) = exp( a*(t-t0) ) 
+-> b01+b02*t = a*t-a*t0
+-> b02=a; b01=-a*t0
+```{r}
+set.seed(123)
+BootCor = function(x,y,nboot=1000,...)
+{
+  rho = numeric(nboot)
+  for (i in 1:nboot)
+  {
+    ind=sample(1:length(x),length(x),replace=T)
+    rho[i] = cor(x[ind],y[ind],...)
+  }
+  m=mean(rho,na.rm=T)
+  s=sd(rho,na.rm=T)
+  low=m-1.96*s
+  high=m+1.96*s
+  return(list(m,se=s,low=low,high=high))
+}
+a  = mpar[,"b02"]
+
+t0 = -mpar[,"b01"]/a
+
+print("cor(b01,b02):")
+#print(cor(mpar[,"b01"],mpar[,"b02"],use='complete',method='spearman'))
+C1=BootCor(mpar[,"b01"],mpar[,"b02"],use='complete',method='spearman')
+print(C1)
+print("cor(a,t0):")
+#print(cor(a,t0,use='complete',method='spearman'))
+C2=BootCor(a,t0,use='complete',method='spearman')
+print(C2)
+
+ggplot(mpar,aes(x=b01,y=b02))+
+  geom_point()+
+  labs(x="A",y=bquote(alpha))+
+  theme_classic(base_size=gBaseSize)
+
+ggplot(data.frame(a=a,t0=t0),aes(x=t0,y=log(a)))+
+  geom_point()+
+  labs(x="t0",y="log(scale)")+
+  theme_classic(base_size=gBaseSize)
+
+
+temp = data.frame(transPar[,c("logA","logalpha")],loga=log(a),logt0=log(t0))
+vy=c("logalpha","loga")
+vx=c("logA","logt0")
+
+#pairs
+addLines = F #adds lines for parameter ranges
+addEllipse=TRUE
+contourRange=1.96
+#contourRadius = c(qnorm(0.975),qnorm(diff(pnorm(c(-1,1)))))   # ellipse whose x/y shadow is exactly median +/- 1.96*mad
+contourRadius=qnorm(0.975)
+angle = seq(0, 2*pi, length.out=200)
+g = list()
+
+ind=1
+for (i in 1:length(vx))
+{
+  temp[,"x"] = temp[,vx[i]]
+  medx = median(temp[,"x"],na.rm=T)
+  madx = mad(temp[,"x"],na.rm=T)
+  xtest=seq(medx-contourRange*madx,medx+contourRange*madx,length=51)
+  xnm = vx[i]
+  #xnm=gsub("k","logk",xnm)
+  #xnm=gsub(loglocNm,"logk'",xnm)
+  #xnm=gsub("logsc","nm",xnm)
+
+  temp[,"y"] = temp[,vy[i]]
+    
+    ynm = vy[i]
+    #ynm=gsub("k","logk",ynm)
+    #ynm=gsub(loglocNm,"logk'",ynm)
+    #ynm=gsub("logsc","nm",ynm)
+    
+    medy = median(temp[,"y"],na.rm=T)
+    mady = mad(temp[,"y"],na.rm=T)
+    ytest=seq(medy-contourRange*mady,medy+contourRange*mady,length=51)
+    
+    #estimated contour
+    #rho = cor(temp[,"x"],temp[,"y"],use='complete',method='spearman')
+    #Sigma = diag(1,nrow=2,ncol=2)
+    #Sigma[1,2] = rho
+    #Sigma[2,1]= rho
+    #Sigma = Sigma*outer(c(madx,mady),c(madx,mady))
+    #error contours that we'll report
+      #idea is to see if these line up with empirical contours
+    #errorCont = data.frame(expand.grid(x=xtest,y=ytest,z=NA,type="Error Interval"))
+    #errorCont[,"z"] = mvtnorm::dmvnorm(errorCont[,c("x","y")], mean = c(medx,medy), sigma = Sigma)
+    #robust Gaussian: median, mad, Spearman converted to Pearson
+    rho = 2*sin(pi/6*cor(temp[,"x"],temp[,"y"],use='complete',method='spearman'))
+    Sigma = diag(c(madx,mady)) %*% matrix(c(1,rho,rho,1),2) %*% diag(c(madx,mady))
+    
+
+    
+    temp[,"z"] = NA
+    temp[,"type"]="Bootstrap"
+    g[[ind]] = ggplot(rbind(temp[,c("x","y","z","type")]),aes(x=x,y=y,colour=type,shape=type))+
+      #geom_path(data=errorEllipse)+
+      #geom_contour(data=errorCont,aes(z=z))+
+      geom_density_2d(data=temp)+
+      geom_point(data=temp)+
+      labs(x=xnm,y=ynm,title="",colour="",linetype="",shape="")+
+      theme_classic(base_size = gBaseSize)+
+      theme(legend.position=c(.8,.8))
+    
+
+        errorEllipse = data.frame(t(c(medx,medy) + t(chol(Sigma)) %*% rbind(cos(angle),sin(angle))*contourRadius[jj]))
+    names(errorEllipse ) = c("x","y")
+    
+      errorEllipse [,"type"]="Error interval"
+      
+    g[[ind]]=g[[ind]] +geom_path(data=errorEllipse,size=1)
+
+
+    ind=ind+1
+  
+}
+
+addCorrelation=T
+if(addCorrelation)
+{
+  g[[1]]=g[[1]]+ggtitle(sprintf("A. Corr(A,log(alpha))=%.2f (%.2f to %.2f)",C1[1],C1["low"],C1["high"]))
+  g[[2]]=g[[2]]+ggtitle(sprintf("B. Corr(location,log(scale))=%.2f (%.2f to %.2f)",C2[1],C2["low"],C2["high"]))
+  
+  #g[[1]]=g[[1]]+geom_text(data.frame(label=sprintf("%.2f (%.2f to %.2f)",C1[1],C1[3],C1[4]),x=),aes(x=x,y=y,label=label))
+    
+  #g[[2]]=g[[2]]+geom_text(data.frame(label=sprintf("%.2f (%.2f to %.2f)",C2[1],C2[3],C2[4]),x=),aes(x=x,y=y,label=label))
+}
+
+for (i in 1:length(g)) g[[i]]=g[[i]]+theme(title=element_text(size=18))
+
+g[[2]]=g[[2]]+theme(legend.position="none")
+marrangeGrob(g,nrow=1,ncol=2,top=NULL)
+
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/gompertz_parameter_corr_%s.jpeg",outputDir,model),marrangeGrob(g,nrow=1,ncol=2,top=NULL),width=16,height=6)
+}
+```
+
+#par cor
+```{r}
+#loglocNm = "logloc" #old nane
+loglocNm = "menoloc" #new name
+C=ParCor(mpar[,setdiff(colnames(mpar),names(bsinfo[["fitPar"]][["fixedPar"]]))])
+colnames(C)=gsub("k","logk",colnames(C))
+colnames(C)=gsub(loglocNm,"logk'",colnames(C))
+colnames(C)=gsub("logsc","nm",colnames(C))
+rownames(C)=colnames(C)
+g= TilePlot(C,addText=T)
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/parameter_pcor_%s.pdf",outputDir,model),g,width=8,height=6)
+}
+```
+
+#tabulate estimates:
+-P(meno) can be reqritten as hill 1/(1+(f/k)^s) where f=exp(log flux), k=exp(loc), s=exp(sc)
+-exp(L) 
+```{r}
+nerr=gNErr
+p0=apply(mpar,2,median,na.rm=T)
+fixed=abs(p0)<1e-6
+dp=apply(mpar,2,mad,na.rm=T)
+plow=exp(p0-nerr*dp)
+plow["b02"]=p0["b02"]-nerr*dp["b02"]
+plow["deltaRise"]=p0["deltaRise"]-nerr*dp["deltaRise"]
+plow[fixed]=0 
+phigh=exp(p0+nerr*dp)
+phigh["b02"]=p0["b02"]+nerr*dp["b02"]
+phigh["deltaRise"]=p0["deltaRise"]+nerr*dp["deltaRise"]
+phigh[fixed]=0 
+p = exp(p0)
+p["b02"]=p0["b02"]
+p["deltaRise"]=p0["deltaRise"]
+p[fixed]=0
+t = data.frame(Parameter=names(p),value="na")
+rownames(t)=t[,1]
+colnames(t)[2]="Best fit value (95% CI)"
+
+#scale /year to /day
+vs = c("logp","b01",loglocNm) #,"b02"
+p[vs]     = p[vs]/365.25
+plow[vs]  = plow[vs]/365.25
+phigh[vs] = phigh[vs]/365.25
+
+#scale /D to /10^5 D (how many you should have ~age 20)
+vs = c("logp","b01") #,"logloc"
+p[vs]     = p[vs]*1e5
+plow[vs]  = plow[vs]*1e5
+phigh[vs] = phigh[vs]*1e5
+
+#scale down
+vs = c("k")
+p[vs]     = p[vs]/1e5
+plow[vs]  = plow[vs]/1e5
+phigh[vs] = phigh[vs]/1e5
+
+
+t[,2] = sprintf("%.2e (%.2e-%.2e)",p,plow,phigh)
+
+t[,"median"]=p
+t[,"low"]=plow
+t[,"high"]=phigh
+
+print(t)
+
+y=apply(ms0,2,median,na.rm=T)
+yl=apply(ms0,2,median,na.rm=T)-nerr*apply(ms0,2,mad,na.rm=T)
+yh=apply(ms0,2,median,na.rm=T)+nerr*apply(ms0,2,mad,na.rm=T)
+y[1] =exp(y[1])/1e5
+yl[1]=exp(yl[1])/1e5
+yh[1]=exp(yh[1])/1e5
+tup = data.frame(Parameter=c("D0","lnD0sd"), value=sprintf("%.2e (%.2e-%.2e)",y,yl,yh),median=y,low=yl,high=yh)
+colnames(tup)[2]="Best fit value (95% CI)"
+t = rbind(t,tup)
+
+
+
+#to do: units
+t[,"units"]=""
+t["logp","units"] = "/day/10^5"
+t["k","units"] = "/10^5"
+t["lns0","units"] = "/10^5"
+t["b01","units"] = "/day/10^5"
+t["b02","units"] = "/year"
+t["menoloc","units"] = "/day"
+t["logsc","units"] = ""
+
+#fix names (we dropped log transform)
+t[,1]=gsub("log","",t[,1])
+
+save=T
+if(save)
+{
+  write.csv(t,sprintf("%s/results/%s_par_table.csv",outputDir,rootName),row.names=F)
+}
+```
+
+bootstrap predictions
+```{r}
+load=F
+save=T
+prfile = sprintf("%s/results/%s_predictions1.rds",outputDir,rootName)
+if(load & file.exists(prfile))
+{
+  pr = readRDS(prfile)
+  prbic=pr[[3]]
+  prbics=pr[[4]]
+} else
+{
+  lpop=list()
+lnode=list()
+prbic=numeric()
+prbics=numeric()
+for (i in 1:nrow(mpar))
+{
+  pr = Predict.di(par=mpar[i,],
+                    basisFunctions = PrepBasisFunctions(bsinfo[["basis"]]),
+                  lns0=(ms0[i,"lns0"]),lns0sd=(ms0[i,"lns0sd"]),
+                  hyperPar = bsinfo[["fitPar"]][["hyperPar"]],
+                  gridSize = 101,mc.cores = 16)
+  pr[[1]][,"ln_total_ratio"] = log(pr[[1]][,"agingTotal"])-log(pr[[1]][,"fbTotal"])
+  pr[[1]][,"loglogsurv"] = log(-log(pr[[1]][,"surv"])) #for error bars
+  lpop[[i]]=pr[[1]]
+  lnode[[i]]=pr[[2]]
+  lpop[[i]][,'boot']=i
+  lnode[[i]][,'boot']=i
+  
+    npar = ncol(mpar) - length(bsinfo[["fitPar"]][["fixedPar"]])
+    prbic[i] = GaussBIC(t=wallace[,"age"],x=log(wallace[,"follicles"]),
+                                pred=pr[[1]],tCol="t",muCol="lns_cond",sdCol="lns_cond_sd",
+                                k=npar,time_tolerance = .5,noise=.15,ret="all"
+                                )[["bic"]]
+    
+      prbics[i] = SurvBIC(TMRef[,"stop"],event_indicator=TMRef[,"status"],pred=pr[[1]],k=npar,
+               tCol="t",sCol="surv",ret="all",time_tolerance = .5)[["bic"]]
+}
+lpop=do.call(rbind,lpop)
+lnode=do.call(rbind,lnode)
+
+#add quantile labels
+lnode[,"q"] = pnorm(lnode[,"lns0"],median(ms0[,"lns0"],na.rm=T),median(ms0[,"lns0sd"],na.rm=T))
+
+pr = list()
+pr[[1]] = aggregate(lpop,by=list(tcut=cut(lpop[,"t"],seq(0-.5,65+.5,by=1))),median,drop=F,na.rm=T)
+pr[[1]][,sprintf("%sse",colnames(lpop))] = aggregate(lpop,by=list(tcut=cut(lpop[,"t"],seq(0-.5,65+.5,by=1))),mad,drop=F,na.rm=T)[,colnames(lpop)]
+                               
+pr[[2]] = aggregate(lnode,by=list(node=lnode[,"node"],tcut=cut(lnode[,"t"],seq(0-.5,65+.5,by=1))),median,drop=F,na.rm=T)
+pr[[2]][,sprintf("%sse",colnames(lnode))] = aggregate(lnode,by=list(node=lnode[,"node"],tcut=cut(lnode[,"t"],seq(0-.5,65+.5,by=1))),mad,drop=F,na.rm=T)[,colnames(lnode)]
+
+pr[[1]][,"model"]="full"
+pr[[2]][,"model"]="full"
+pr[[3]]=prbic
+pr[[4]]=prbics
+if(save)
+{
+  saveRDS(pr,prfile)
+}
+}
+
+            
+```
+
+#model error
+```{r}
+n = c(sd(log(wallace[,"follicles"]),na.rm=T),sd(sf[,"s"]),sd(gHData[,"LBXAMH"],na.rm=T))
+print("normalized rmse:")
+e = apply(testrmse,2,mean)/n
+low=apply(testrmse,2,mean)/n-gNErr*apply(testrmse,2,sd)/n
+high=apply(testrmse,2,mean)/n+gNErr*apply(testrmse,2,sd)/n
+print("s:")
+print(sprintf("%.2f (%.2f-%.2f)",e[1],low[1],high[1]))
+print("menopause:")
+print(sprintf("%.2f (%.2f-%.2f)",e[2],low[2],high[2]))
+print("AMH:")
+print(sprintf("%.2f (%.2f-%.2f)",e[3],low[3],high[3]))
+
+print("Reduced Chi-squared:")
+
+chisq=NodeQuantileResiduals.di(pr[[2]],data=wallace,hdata=gHData,amhAgeRange=c(20,50))
+
+print(chisq)
+
+
+print("quantile residual (menopause):")
+print(MenopauseQuantileResiduals.di(pr[[1]],ttedata = TMRef))
+
+```
+
+find threshold value
+```{r}
+l=median(mpar[,loglocNm])
+sc=median(exp(mpar[,"logsc"]))
+threshold = exp(pr[[1]][which.min(abs(pr[[1]][,"ln_feedback_rate"]-l)),"lns_mean"])
+
+print("IQR:")
+print(exp(l))
+print(exp(qlogis(c(.25,.75),l,sc)))
+```
+
+Threshold visualization
+```{r}
+library(ggrepel)
+lnsc=log(365.25)
+x = pr[[1]][which.min(abs(pr[[1]][,"surv"]-.5)),"t"]
+y = exp(pr[[1]][which.min(abs(pr[[1]][,"surv"]-.5)),"ln_feedback_rate"]-lnsc)
+menoPoint=data.frame(x=x,y=y)
+g=ggplot(pr[[1]],aes(x=t,y=exp(ln_feedback_rate-lnsc),ymin=exp(ln_feedback_rate-ln_feedback_ratese-lnsc),ymax=exp(ln_feedback_rate+ln_feedback_ratese-lnsc)))+
+  geom_line(col='black')+
+  geom_ribbon(alpha=.2,fill="black")+
+  geom_point(data=menoPoint,aes(x=x,y=y),inherit.aes=F,size=5,col='black',pch=1)+
+  geom_hline(yintercept=exp(l-lnsc))+
+  geom_rect(data=data.frame(t25=exp(qlogis(.75,l,sc)-lnsc),t75=exp(qlogis(.25,l,sc)-lnsc)),aes(ymin=t75,ymax=t25,xmin=0,xmax=Inf),alpha=.2,col=NA,inherit.aes=F)+
+  #geom_text(data=data.frame(x=35,y=exp(qlogis(.65,l,sc)-lnsc),label="Menopause"),aes(y=y,x=x,label=label),inherit.aes=F)+
+  geom_text_repel(data=data.frame(x=x-1,y=y+.005,label="Menopause"),aes(y=y,x=x,label=label),inherit.aes=F,show.legend=F,seed=123,size=10,nudge_x = -20,nudge_y = .2,arrow = arrow(length = unit(0.3, "cm"), type = "closed"),segment.size = 1)+
+  #scale_y_log10(limits=c(.01,NA))+annotation_logticks(sides='l')+
+  scale_y_log10(limits=c(0.01,NA), breaks = scales::trans_breaks("log10", function(x) 10^x),labels = scales::trans_format("log10", scales::math_format(10^.x)))+
+  labs(x="Age",y=bquote("Germinations (day"^-1*")"))+
+  theme_classic(base_size = gBaseSize)
+
+g
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/menopause_germinations.png",outputDir),g,width=8,height=5)
+    ggsave(sprintf("%s/results/figure_panels/menopause_germinations.pdf",outputDir),g,width=8,height=5)
+}
+```
+
+#menopause timing
+```{r}
+plotdf=list()
+plotdf[[1]]=pr[[1]][,c("t","loglogsurv")]
+plotdf[[1]][,"loglogsurv"] = exp(-exp(pr[[1]][,"loglogsurv"]))
+plotdf[[1]][,"lower"] = exp(-exp(pr[[1]][,"loglogsurv"]-gNErr*pr[[1]][,"loglogsurvse"]))
+plotdf[[1]][,"upper"] = exp(-exp(pr[[1]][,"loglogsurv"]+gNErr*pr[[1]][,"loglogsurvse"]))
+plotdf[[1]][,"label"]="Full model"
+plotdf[[2]] = subset(sf,t%%1==0)[,c("t","s","lower","upper")]
+#plotdf[[2]] = data.frame(t=rawSF[["time"]],s=rawSF[["surv"]],lower=rawSF[["lower"]],upper=rawSF[["upper"]])
+plotdf[[2]][,"label"]="NHANES"
+for (i in 1:length(plotdf)) colnames(plotdf[[i]])=c("age","y","lower","upper","label")
+plotdf=do.call(rbind,plotdf)
+#plotdf[,"q"] = 100*plotdf[,"q"]
+
+
+cols = c("blue","black")
+names(cols)=unique(plotdf[,"label"])
+
+
+
+g = ggplot(plotdf,aes(x=age,y=100-100*y,ymin=100-100*upper,ymax=100-100*lower,colour=label,fill=label))+
+  geom_pointrange(data=subset(plotdf,label=="NHANES"),size=.5)+
+  geom_line(data=subset(plotdf,label!="NHANES"))+
+  geom_ribbon(data=subset(plotdf,label!="NHANES"),alpha=.2,colour=NA)+
+  scale_y_continuous(breaks=seq(0,100,by=20),labels = sprintf("%.0f%%",seq(0,100,by=20)))+
+  scale_x_continuous(breaks=seq(0,70,by=10),limits=c(20,70))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(x="Age",y=sprintf("Menopause cumulative incidence"),colour="",fill="",title="B.")+
+  #guides(colour = guide_legend(ncol = 2),alpha  = guide_legend(ncol = 2))+
+  theme_classic(base_size=gBaseSize)+
+  #theme_minimal(base_size=20)+
+  theme(legend.position=c(.35,.8),
+        legend.box = "horizontal",
+        legend.title=element_text(size=16))
+
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/menopause_surv.pdf",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/menopause_surv.png",outputDir),g,width=8,height=6)
+}
+```
+
+#lns & amh
+```{r}
+minWeight=1e-2 #minimum weight to plot this node
+ymin=50
+
+plotdf=list()
+plotdf[[1]]=subset(pr[[2]],weight > minWeight)[,c("t","lns","q","weight","node")]
+plotdf[[1]][,"label"]="Full model"
+plotdf[[2]] = wallace[,c("age","lns")]
+plotdf[[2]][,"q"]=.5
+plotdf[[2]][,"weight"]=max(plotdf[[1]][,"weight"])
+plotdf[[2]][,"node"]=0
+plotdf[[2]][,"label"]="Wallace et al"
+for (i in 1:length(plotdf)) colnames(plotdf[[i]])=c("age","lns","q","weight","node","label")
+plotdf=do.call(rbind,plotdf)
+#plotdf[,"q"] = 100*plotdf[,"q"]
+
+cols = c("blue","black")
+names(cols)=unique(plotdf[,"label"])
+
+quantile_breaks <- c(0.5, 0.25, 0.05) 
+
+maxw=max(plotdf[,"weight"])
+
+g = ggplot(subset(plotdf),aes(x=age,y=exp(lns),alpha=dnorm(qnorm(q)),colour=label))+
+  geom_point(data=subset(plotdf,label=="Wallace et al"),aes(x=age,y=exp(lns)),size=.5)+
+  geom_line(data=subset(plotdf,label!="Wallace et al" & lns > log(1)),aes(group=node),size=1)+
+  geom_line(data=subset(plotdf,label!="Wallace et al" & lns > log(1) & weight > maxw-1e-6),aes(group=node),size=2)+ #enhance central line
+  scale_alpha_continuous(
+  breaks = dnorm(qnorm(quantile_breaks)),labels = ifelse(quantile_breaks == 0.5, "50%",sprintf("%g%% / %g%%", 100*quantile_breaks, 100 - 100*quantile_breaks)),name   = "Percentile")+
+  scale_y_log10(limits=c(ymin,NA), breaks = scales::trans_breaks("log10", function(x) 10^x),
+  labels = scales::trans_format("log10", scales::math_format(10^.x)))+
+  annotation_logticks(sides="l")+
+  scale_x_continuous(breaks=seq(0,60,by=10))+
+  scale_color_manual(values=cols)+
+  labs(x="Age",y=sprintf("Non-growing follicles, NGF (per ovary)"),colour="",title="A.")+
+  #guides(colour = guide_legend(ncol = 2),alpha  = guide_legend(ncol = 2))+
+  theme_classic(base_size=gBaseSize)+
+  #theme_minimal(base_size=20)+
+  theme(legend.position=c(.75,.95),
+        legend.box = "horizontal",
+        legend.title=element_text(size=16))
+
+addDensity=F
+if(addDensity)
+{
+  baseline_ngf        <- 20 #threshold    # lower y limit of the plot
+band_height_decades <- 0.5   # band height in log10 units (0.5 decade)
+
+densdf = data.frame(x=pr[[1]][,"t"],y=pr[[1]][,"meno_density"])
+densdf$y_scaled <- 10^(log10(baseline_ngf) +
+                       band_height_decades * densdf$y / max(densdf$y))
+
+g = g +   geom_line(data = densdf, aes(x = x, y = y_scaled),
+            inherit.aes = FALSE, size=1) 
+}
+addMenoLine=F
+if(addMenoLine)
+{
+  g = g +geom_hline(yintercept=threshold,lty=1,colour="grey")
+}
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/lns.pdf",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/lns.png",outputDir),g,width=8,height=6)
+}
+```
+
+models to compare against
+-const model fit looks dumb, hopeless misfit and constant STD
+```{r}
+load=F
+save=T
+#otherFiles=c("di_model_fixrtrs_bootstrap_const_15","di_model_fixrtrs_nofb_bootstrap_linear_15")
+#newp=list(NULL,NULL)
+#otherFiles=c(rootName,"di_model_fixrtrs_nofb_bootstrap_linear_15")
+otherFiles=c(rootName,"di_model_ll_bootstrap_linear_fixn_rn_rnt_rns_p_noise15")
+newp = list(c(b02=0),NULL)
+modelNames=c("no aging","no fb")
+lpr1=list()
+lpr2=list()
+lbic = list() #bic
+for (k in 1:length(otherFiles))
+{
+  m=modelNames[k]
+  lbic[[m]] = numeric()
+  prfile = sprintf("%s/results/%s_predictions.rds",outputDir,otherFiles[k])
+  if(load & file.exists(prfile))
+  {
+    temp = readRDS(prfile)
+    lpr1[[m]] = temp[[1]]
+    lpr2[[m]] = temp[[2]]
+    lbic[[m]] = temp[[3]]
+  } else
+  {
+   b = readRDS(sprintf("%s/results/%s.rds",outputDir,otherFiles[k]))
+   bi = readRDS(sprintf("%s/results/%s_info.rds",outputDir,otherFiles[k]))
+
+  lpop=list()
+  lnode=list()
+  for (i in 1:length(b))
+  {
+    p = b[[i]]$par
+    if(!is.null(newp[[k]])) for (ii in 1:length(newp[[k]])) p[names(newp[[k]])[ii]]=newp[[k]][ii]
+    temp = Predict.di(par=p,
+                    basisFunctions = PrepBasisFunctions(bi[["fitPar"]][["basis"]]),
+                  lns0=b[[i]][["pred"]][1,"lns_mean"],lns0sd=b[[i]][["pred"]][1,"lns_sd"],
+                  hyperPar = bsinfo[["fitPar"]][["hyperPar"]],
+                  gridSize = 101,mc.cores = 16)
+    temp[[1]][,"ln_total_ratio"] = log(temp[[1]][,"agingTotal"])-log(temp[[1]][,"fbTotal"])
+    temp[[1]][,"loglogsurv"] = log(-log(temp[[1]][,"surv"])) #for error bars
+
+    lpop[[i]]=temp[[1]]
+    lnode[[i]]=temp[[2]]
+    lpop[[i]][,'boot']=i
+    lnode[[i]][,'boot']=i
+    
+    npar = length(p) - length(bi[["fitPar"]][["fixedPar"]])
+    lbic[[m]][i] = GaussBIC(t=wallace[,"age"],x=log(wallace[,"follicles"]),
+                                pred=temp[[1]],tCol="t",muCol="lns_cond",sdCol="lns_cond_sd",
+                                k=npar,time_tolerance = .5,noise=.15,ret="all"
+                                )[["bic"]]
+    
+    
+  }
+  lpop=do.call(rbind,lpop)
+  lnode=do.call(rbind,lnode)
+
+  #add quantile labels
+  lnode[,"q"] = pnorm(lnode[,"lns0"],median(ms0[,"lns0"],na.rm=T),median(ms0[,"lns0sd"],na.rm=T))
+
+  lpr1[[m]] = aggregate(lpop,by=list(tcut=cut(lpop[,"t"],seq(0-.5,65+.5,by=1))),median,drop=F,na.rm=T)
+  lpr1[[m]][,sprintf("%sse",colnames(lpop))] = aggregate(lpop,by=list(tcut=cut(lpop[,"t"],seq(0-.5,65+.5,by=1))),mad,drop=F,na.rm=T)[,colnames(lpop)]
+                               
+  lpr2[[m]] = aggregate(lnode,by=list(node=lnode[,"node"],tcut=cut(lnode[,"t"],seq(0-.5,65+.5,by=1))),median,drop=F,na.rm=T)
+  lpr2[[m]][,sprintf("%sse",colnames(lnode))] = aggregate(lnode,by=list(node=lnode[,"node"],tcut=cut(lnode[,"t"],seq(0-.5,65+.5,by=1))),mad,drop=F,na.rm=T)[,colnames(lnode)]
+  
+  lpr1[[m]][,"model"]=m
+  lpr2[[m]][,"model"]=m
+  if(save)
+  {
+    saveRDS(list(lpr1[[m]],lpr2[[m]],lbic[[m]]),prfile)
+  }
+  }
+}
+lpr1=do.call(rbind,lpr1)
+lpr2=do.call(rbind,lpr2)
+
+            
+```
+
+compute bic
+```{r}
+print("BIC:")
+
+print(mean(prbic))
+
+
+print("no aging:")
+print(mean(lbic[["no aging"]]-prbic))
+print(sd(lbic[["no aging"]]-prbic))
+
+print("no fb:")
+print(mean(lbic[["no fb"]]-prbic))
+print(sd(lbic[["no fb"]]-prbic))
+
+```
+
+#vs n_m==1
+```{r}
+
+nmfile = "di_model_ll_bootstrap_linear_fixn_rn_rnt_rns_sc_noise15"
+savefile= sprintf("%s/results/%s_bic.rds",outputDir,nmfile)
+load=T
+save=T
+
+if(load & file.exists(savefile))
+{
+    prnm1bic = readRDS(savefile)
+} else
+{
+   b = readRDS(sprintf("%s/results/%s.rds",outputDir,nmfile))
+   bi = readRDS(sprintf("%s/results/%s_info.rds",outputDir,nmfile))
+
+  prnm1bic=numeric()
+  for (i in 1:length(b))
+  {
+    p = b[[i]]$par
+    if(!is.null(newp[[k]])) for (ii in 1:length(newp[[k]])) p[names(newp[[k]])[ii]]=newp[[k]][ii]
+    temp = Predict.di(par=p,
+                    basisFunctions = PrepBasisFunctions(bi[["fitPar"]][["basis"]]),
+                  lns0=b[[i]][["pred"]][1,"lns_mean"],lns0sd=b[[i]][["pred"]][1,"lns_sd"],
+                  hyperPar = bsinfo[["fitPar"]][["hyperPar"]],
+                  gridSize = 101,mc.cores = 16)
+
+    
+    npar = length(p) - length(bi[["fitPar"]][["fixedPar"]])
+    prnm1bic[i] =   SurvBIC(TMRef[,"stop"],event_indicator=TMRef[,"status"],pred=temp[[1]],k=npar,
+               tCol="t",sCol="surv",ret="all",time_tolerance = .5)[["bic"]]
+    
+  }
+
+  if(save)
+  {
+    saveRDS(prnm1bic,savefile)
+  }
+}
+
+
+
+
+print("delta menopause BIC (locked nm):")
+print(mean(prnm1bic-prbics))
+print(sd(prnm1bic-prbics))            
+```
+
+```{r}
+minWeight=1e-2 #minimum weight to plot this node
+#minWeight=.18
+ymin=50
+
+pr[[2]][,"model"]="full"
+temp = rbind(lpr2,pr[[2]])
+
+plotdf=list()
+plotdf[[1]]=subset(temp,weight > minWeight)[,c("t","lns","q","weight","node")]
+plotdf[[1]][,"label"]=subset(temp,weight > minWeight)[,"model"]
+plotdf[[2]] = wallace[,c("age","lns")]
+plotdf[[2]][,"q"]=.5
+plotdf[[2]][,"weight"]=max(plotdf[[1]][,"weight"])
+plotdf[[2]][,"node"]=0
+plotdf[[2]][,"label"]="Wallace et al"
+for (i in 1:length(plotdf)) colnames(plotdf[[i]])=c("age","lns","q","weight","node","label")
+plotdf=do.call(rbind,plotdf)
+#plotdf[,"q"] = 100*plotdf[,"q"]
+
+plotdf[plotdf[,"label"]=="full","label"] = "Full model"
+plotdf[plotdf[,"label"]=="no aging","label"] = "Model with no aging (r(t)=A)"
+plotdf[plotdf[,"label"]=="no fb","label"] = "Model with no feedback (p=0)"
+
+nms=unique(plotdf[,"label"])
+n = length(nms)-1
+cols = c(hcl(h = seq(15, 375, length.out = n + 1)[1:n], c = 100, l = 65),"black")
+names(cols)=nms
+cols[nms=="Full model"] = "blue"
+
+quantile_breaks <- c(0.5, 0.25, 0.05) 
+
+maxw=max(plotdf[,"weight"])
+
+g = ggplot(subset(plotdf),aes(x=age,y=exp(lns),alpha=dnorm(qnorm(q)),colour=label))+
+  geom_point(data=subset(plotdf,label=="Wallace et al"),aes(x=age,y=exp(lns)),size=.5)+
+  geom_line(data=subset(plotdf,label!="Wallace et al"),aes(group=interaction(node,label)),size=1)+
+  geom_line(data=subset(plotdf,label!="Wallace et al" & weight > maxw-1e-6),aes(group=interaction(node,label)),size=2)+ #enhance central line
+  scale_alpha_continuous(guide = "none",
+  breaks = dnorm(qnorm(quantile_breaks)),labels = ifelse(quantile_breaks == 0.5, "50%",sprintf("%g%% / %g%%", 100*quantile_breaks, 100 - 100*quantile_breaks)),name   = "Percentile")+
+  scale_y_log10(limits=c(ymin,2e6), breaks = scales::trans_breaks("log10", function(x) 10^x),
+  labels = scales::trans_format("log10", scales::math_format(10^.x)))+
+  annotation_logticks(sides="l")+
+  scale_x_continuous(breaks=seq(0,60,by=10))+
+  scale_color_manual(values=cols)+
+  labs(x="Age",y=sprintf("Non-growing follicles, NGF (per ovary)"),colour="",title="")+
+  #guides(colour = guide_legend(ncol = 2),alpha  = guide_legend(ncol = 2))+
+  theme_classic(base_size=gBaseSize)+
+  #theme_minimal(base_size=20)+
+  theme(legend.position=c(.75,.98),
+        legend.box = "horizontal",
+        legend.title=element_text(size=16))
+
+addDensity=F
+if(addDensity)
+{
+  baseline_ngf        <- 20 #threshold    # lower y limit of the plot
+band_height_decades <- 0.5   # band height in log10 units (0.5 decade)
+
+densdf = data.frame(x=pr[[1]][,"t"],y=pr[[1]][,"meno_density"])
+densdf$y_scaled <- 10^(log10(baseline_ngf) +
+                       band_height_decades * densdf$y / max(densdf$y))
+
+g = g +   geom_line(data = densdf, aes(x = x, y = y_scaled),
+            inherit.aes = FALSE, size=1) 
+}
+addMenoLine=F
+if(addMenoLine)
+{
+  g = g +geom_hline(yintercept=threshold,lty=1,colour="grey")
+}
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/lns_compare.pdf",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/lns_compare.png",outputDir),g,width=8,height=6)
+}
+```
+
+```{r}
+nerr=gNErr
+noise = bsinfo[["gPar"]][["noise"]]
+
+
+
+temp = rbind(lpr1,pr[[1]][,colnames(lpr1)])
+temp[,"label"]=temp[,"model"]
+
+plotdf=list()
+plotdf[[1]]= temp[,c("t","lns_cond_sd","lns_cond_sdse","label")]
+#plotdf[[1]][,"se"]=NA
+#plotdf[[1]][,"label"]="Model (obs.)"
+#plotdf[[2]]= pr[[1]][,c("t","lns_sd","lns_sdse")]
+#plotdf[[2]][,"se"]=NA
+#plotdf[[2]][,"label"]="Model (true)"
+plotdf[[2]]=aggw[,c("age","lns_sd","lns_lnsd_se")]
+plotdf[[2]][,"label"]="Wallace et al"
+for (i in 1:length(plotdf)) colnames(plotdf[[i]])=c("age","lns_sd","se","label")
+plotdf=do.call(rbind,plotdf)
+
+plotdf[plotdf[,"label"]=="full","label"] = "Full model"
+plotdf[plotdf[,"label"]=="no aging","label"] = "Model with no aging (r(t)=A)"
+plotdf[plotdf[,"label"]=="no fb","label"] = "Model with no feedback (p=0)"
+
+nms=unique(plotdf[,"label"])
+n = length(nms)-1
+cols = c(hcl(h = seq(15, 375, length.out = n + 1)[1:n], c = 100, l = 65),"black")
+names(cols)=nms
+
+cols["Full model"] = "blue" #standardize
+
+g= ggplot(plotdf,aes(x=age,y=sqrt(lns_sd^2+noise^2),colour=label,fill=label))+
+  #geom_point(data=aggw,aes(x=age,y=lns_sd),color='black',inherit.aes=F)+
+  geom_pointrange(data=subset(plotdf,label=="Wallace et al"),aes(x=age,y=lns_sd,ymin=exp(log(lns_sd)-nerr*se),ymax=exp(log(lns_sd)+nerr*se)))+
+  geom_line(data=subset(plotdf,label!="Wallace et al"))+
+  geom_ribbon(data=subset(plotdf,label!="Wallace et al"),aes(ymin=sqrt(lns_sd^2+noise^2)-se,ymax=sqrt(lns_sd^2+noise^2)+nerr*se),alpha=.2,colour=NA)+
+  #scale_y_log10(limits=c(.4,1.8))+annotation_logticks(sides="l")+
+  scale_y_continuous(limits=c(0,NA))+
+  scale_x_continuous(limits=c(0,60))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(x="Age",y="NGF\n STD")+
+  #theme_minimal(base_size=gBaseSize)+
+  theme_classic(base_size=gBaseSize)+
+  theme(axis.title.y=element_text(angle=0,vjust=.55),
+        legend.title=element_blank(),
+        legend.position=c(.4,.9))
+
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/lns_sd.pdf",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/lns_sd.png",outputDir),g,width=8,height=6)
+}
+```
+
+
+```{r}
+noise = 0.3
+#unexplainedVar=0.3^2 #eyeballed
+#noise = sqrt(noise+unexplainedVar)
+
+
+temp = rbind(lpr1,pr[[1]][,colnames(lpr1)])
+temp[,"label"]=temp[,"model"]
+
+plotdf=list()
+plotdf[[1]]= temp[,c("t","lnamh_obs","lnamh_obsse","label")]
+#plotdf[[1]][,"se"]=NA
+#plotdf[[1]][,"label"]="Model (obs.)"
+#plotdf[[2]]= pr[[1]][,c("t","lns_sd","lns_sdse")]
+#plotdf[[2]][,"se"]=NA
+#plotdf[[2]][,"label"]="Model (true)"
+plotdf[[2]]=agg0[,c("age","LBXAMH","LBXAMHse")]
+plotdf[[2]][,"label"]="NHANES"
+for (i in 1:length(plotdf)) colnames(plotdf[[i]])=c("age","y","se","label")
+plotdf=do.call(rbind,plotdf)
+
+plotdf[plotdf[,"label"]=="full","label"] = "Full model"
+plotdf[plotdf[,"label"]=="no aging","label"] = "Model with no aging (r(t)=A)"
+plotdf[plotdf[,"label"]=="no fb","label"] = "Model with no feedback (p=0)"
+
+nms=unique(plotdf[,"label"])
+n = length(nms)-1
+cols = c(hcl(h = seq(15, 375, length.out = n + 1)[1:n], c = 100, l = 65),"black")
+names(cols)=nms
+
+cols["Full model"] = "blue" #standardize
+
+plotdf = subset(plotdf,!(label%in%c("Model with no aging (r(t)=A)","Model with no feedback (p=0)")))
+
+g= ggplot(plotdf,aes(x=age,y=exp(y),colour=label,fill=label))+
+  #geom_point(data=aggw,aes(x=age,y=lns_sd),color='black',inherit.aes=F)+
+  geom_pointrange(data=subset(plotdf,label=="NHANES"),aes(x=age,y=exp(y),ymin=exp(y-nerr*se),ymax=exp(y+nerr*se)))+
+  geom_line(data=subset(plotdf,label!="NHANES"))+
+  geom_ribbon(data=subset(plotdf,label!="NHANES"),aes(ymin=exp(y-nerr*se),ymax=exp(y+nerr*se)),alpha=.2,colour=NA)+
+scale_y_log10(limits = c(NA, NA),
+  breaks = function(limits) 10^(ceiling(log10(limits[1])):floor(log10(limits[2]))),
+  #labels =function(x) parse(text = ifelse(x == 1, "1", paste0("10^", log10(x))))
+  labels = function(x) parse(text = ifelse(log10(x) %in% c(-1, 0), x, paste0("10^", log10(x))))) +
+  annotation_logticks(sides="l")+
+  scale_x_continuous(limits=c(20,60))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(x="Age",y="AMH\n(mg/mL)")+
+  #theme_minimal(base_size=gBaseSize)+
+  theme_classic(base_size=gBaseSize)+
+  theme(axis.title.y=element_text(angle=0,vjust=.55),
+        legend.title=element_blank(),
+        legend.background=element_rect(fill="white",colour=NA),
+        legend.position=c(.8,.8))
+
+addNoise=F
+if(addNoise)
+{
+  g=g+geom_hline(yintercept=noise,lty=1,size=1,col='grey')
+}
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/amh.pdf",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/amh.png",outputDir),g,width=8,height=6)
+}
+```
+
+```{r}
+nerr=gNErr
+noise = 0.3
+#unexplainedVar=0.3^2 #eyeballed
+#noise = sqrt(noise+unexplainedVar)
+
+
+temp = rbind(lpr1,pr[[1]][,colnames(lpr1)])
+temp[,"label"]=temp[,"model"]
+
+plotdf=list()
+plotdf[[1]]= temp[,c("t","lnamh_obs_sd","lnamh_obs_sdse","label")]
+#plotdf[[1]][,"se"]=NA
+#plotdf[[1]][,"label"]="Model (obs.)"
+#plotdf[[2]]= pr[[1]][,c("t","lns_sd","lns_sdse")]
+#plotdf[[2]][,"se"]=NA
+#plotdf[[2]][,"label"]="Model (true)"
+plotdf[[2]]=aggn[,c("age","lnamh_sd","lnamh_lnsd_se")]
+plotdf[[2]][,"label"]="NHANES"
+for (i in 1:length(plotdf)) colnames(plotdf[[i]])=c("age","sd","se","label")
+plotdf=do.call(rbind,plotdf)
+
+plotdf[plotdf[,"label"]=="full","label"] = "Full model"
+plotdf[plotdf[,"label"]=="no aging","label"] = "Model with no aging (r(t)=A)"
+plotdf[plotdf[,"label"]=="no fb","label"] = "Model with no feedback (p=0)"
+
+
+nms=unique(plotdf[,"label"])
+n = length(nms)-1
+cols = c(hcl(h = seq(15, 375, length.out = n + 1)[1:n], c = 100, l = 65),"black")
+names(cols)=nms
+
+cols["Full model"] = "blue" #standardize
+
+plotdf = subset(plotdf,!(label%in%c("Model with no aging (r(t)=A)","Model with no feedback (p=0)")))
+
+g= ggplot(plotdf,aes(x=age,y=sqrt(sd^2+noise^2),colour=label,fill=label))+
+  #geom_point(data=aggw,aes(x=age,y=lns_sd),color='black',inherit.aes=F)+
+  geom_pointrange(data=subset(plotdf,label=="NHANES"),aes(x=age,y=sd,ymin=exp(log(sd)-nerr*se),ymax=exp(log(sd)+nerr*se)))+
+  geom_line(data=subset(plotdf,label!="NHANES"))+
+  geom_ribbon(data=subset(plotdf,label!="NHANES"),aes(ymin=sqrt(sd^2+noise^2)-nerr*se,ymax=sqrt(sd^2+noise^2)+nerr*se),alpha=.2,colour=NA)+
+  #scale_y_log10(limits=c(.4,1.8))+annotation_logticks(sides="l")+
+  scale_y_continuous(limits=c(0,NA))+
+  scale_x_continuous(limits=c(20,60))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(x="Age",y="AMH\n STD")+
+  #theme_minimal(base_size=gBaseSize)+
+  theme_classic(base_size=gBaseSize)+
+  theme(axis.title.y=element_text(angle=0,vjust=.55),
+        legend.title=element_blank(),
+        legend.background=element_rect(fill="white",colour=NA),
+        legend.position=c(.2,.8))
+
+addNoise=F
+if(addNoise)
+{
+  g=g+geom_hline(yintercept=noise,lty=1,size=1,col='grey')
+}
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/amh_sd.pdf",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/amh_sd.png",outputDir),g,width=8,height=6)
+}
+```
+
+
+
+# vs usa mortality and aneuploidy
+```{r}
+aneu = read.csv(sprintf("%s/data/aneuploidy.csv",outputDir))
+aneu[,"euploid_pos"] = aneu[,"euploid_n"]*aneu[,"euploid_pct"]/100
+aneu[,"euploid_neg"] = aneu[,"euploid_n"]*(1-aneu[,"euploid_pct"]/100)
+
+#check slope
+library(glmnet)
+df = data.frame(n = aneu[,"biopsies_evaluated_n"], successRate = aneu[,"aneuploid_pct"]/100, age=aneu[,"age_years"],cohorts=aneu[,"cohorts_evaluated_n"])
+df = subset(df,age>=30) #does weird stuff until ~ age 30, hits maximum at age 47
+fit = glm(successRate ~ age, family = binomial(link = "log"), weights = n, data = df,
+          start = c(log(weighted.mean(df$successRate, df$n)), 0))
+summary(fit)
+
+df = subset(df,age>=30 & cohorts >= 5) #does weird stuff until ~ age 30, hits maximum at age 47
+fit = glm(successRate ~ age, family = binomial(link = "log"), weights = n, data = df,
+          start = c(log(weighted.mean(df$successRate, df$n)), 0))
+summary(fit)
+
+```
+
+```{r}
+hmdDir = "/home/glen/data/hmd"
+#cMx_1x1 is cohort? (no recent data)
+#usa = read.csv(sprintf("%s/USA/STATS/Mx_1x1.txt",hmdDir))
+usa = read.table(sprintf("%s/USA/STATS/Mx_1x1.txt",hmdDir),skip = 2,  header = TRUE,stringsAsFactors = FALSE)
+usa[usa=="."] = NA
+usa[,"Age"]=as.numeric(usa[,"Age"])
+usa[,"Female"] = as.numeric(usa[,"Female"])
+
+print(summary(lm(log(Female)~Age,data=subset(usa,Age>=40 & Age<=90 & Year>=1990 & Year<=2010))))
+
+
+ttest=seq(0,70,by=.1)
+
+gusa = gam(log(Female)~s(Age,k=20)+I(Age<=.5),data=subset(usa, Age >= 0 & Age <= 100 & Year >= 1990 & Year <= 2010))
+
+ggplot(subset(usa,Age <= 100 & Year >= 1990 & Year <= 2010),aes(x=Age,y=Female))+
+  geom_point()+
+  scico::scale_color_scico_d(palette='roma')+
+  geom_line(data=data.frame(Age=ttest,Female=exp(predict(gusa,data.frame(Age=ttest)))),colour="blue",lwd=2)+
+  scale_y_log10()+annotation_logticks(sides='l')+
+  labs(x="Age",y="Death rate",title="USA")
+
+
+ttest = seq(40,90,by=1)
+ggplot(subset(usa,Age>40 & Age <= 90 & Year >= 1990 & Year <= 2010),aes(x=Age,y=Female,colour=cut(Year,seq(1990,2010,by=5))))+
+  geom_point()+
+  scico::scale_color_scico_d(palette='roma')+
+  geom_smooth(data=subset(usa,Age>40 & Age <= 90  & Year >= 1990 & Year <= 2010),method="lm")+
+  geom_line(data=data.frame(Age=ttest,Female=exp(predict(gusa,data.frame(Age=ttest)))),colour="black",lwd=2)+
+  scale_y_log10()+annotation_logticks(sides='l')+
+  labs(x="Age",y="Death rate",title="USA")
+
+```
+
+```{r}
+nerr=gNErr
+lifetableScale=75
+ttest=seq(0,65,by=1)
+usaMort = data.frame(t=seq(0,100,by=1),r=log(lifetableScale)+predict(gusa,data.frame(Age=seq(0,100,by=1))),
+                     rse=predict(gusa,data.frame(Age=seq(0,100,by=1)),se.fit=TRUE)[[2]],
+                     model=sprintf("USA mortality (1990-2010) / %.0f",lifetableScale),boot=1)
+usaMort[,"rlow"]=usaMort[,"r"]-nerr*usaMort[,"rse"]
+usaMort[,"rhigh"]=usaMort[,"r"]+nerr*usaMort[,"rse"]
+
+aneuScale=5.5
+aneuData = data.frame(t=aneu[,"age_years"],r=NA,
+                     rse=NA,
+                     model=sprintf("Aneuploidy rate / %.1f",aneuScale),boot=1,rlow=NA,rhigh=NA)
+for (i in 1:nrow(aneuData))
+{
+  b = binom.test(aneu[i,"aneuploid_n"], aneu[i,"biopsies_evaluated_n"],conf.level = diff(pnorm(c(-nerr,nerr))))
+  aneuData[i,"r"]    = log(b[["estimate"]])-log(aneuScale)
+  aneuData[i,"rlow"] = log(b[["conf.int"]][1])-log(aneuScale)
+  aneuData[i,"rhigh"] = log(b[["conf.int"]][2])-log(aneuScale)
+  aneuData[i,"rse"] = diff(b[["conf.int"]])/2
+}
+aneuData = subset(aneuData, rse < .3)
+
+temp=pr[[1]]
+pr[[1]][,"r"] = pr[[1]][,"ln_aging_rate_per_s"]
+pr[[1]][,"rse"] = pr[[1]][,"ln_aging_rate_per_sse"]
+pr[[1]][,"rlow"]=pr[[1]][,"r"]-nerr*pr[[1]][,"rse"]
+pr[[1]][,"rhigh"]=pr[[1]][,"r"]+nerr*pr[[1]][,"rse"]
+plotdf = rbind(subset(pr[[1]])[,c("t","r","rse","rlow","rhigh","model","boot")],
+              subset(usaMort,t <= 65)[,c("t","r","rse","rlow","rhigh","model","boot")],
+              aneuData[,c("t","r","rse","rlow","rhigh","model","boot")]
+              )
+rm(temp)
+
+plotdf[plotdf[,"model"]=="full","model"] = "Full model"
+
+#plotdf=subset(plotdf,)
+
+library(scales)
+get_ggplot_palette <- function(n) {
+  hue_pal()(n)
+}
+
+#useModels = unique(useModels[,"model"])
+cols = c("blue","orange2","black")
+#names(cols)=c("USA Lifetable","Aneuploidy rate /4.1")
+names(cols)=unique(plotdf[,"model"])
+
+plotdf = plotdf[sort.list(plotdf[,"t"]),]
+plotdf[,"model"] = factor(plotdf[,"model"],names(cols))
+plotdf=subset(plotdf,t>=20)
+g = ggplot(plotdf,aes(x=t,y=exp(r),ymin=exp(rlow),ymax=exp(rhigh),color=model,fill=model))+
+    geom_pointrange(data=subset(plotdf,grepl("Aneuploidy",model)),pch=16,size=1)+ #euploidy
+  geom_line(data=subset(plotdf,grepl("full",tolower(model))),alpha=1,size=2)+
+  geom_ribbon(data=subset(plotdf,grepl("full",tolower(model))),alpha=.2,colour=NA)+
+  geom_line(data=subset(plotdf,grepl("USA",model)),size=2)+
+  geom_line(data=subset(plotdf,grepl("USA",model)),alpha=.3)+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  #scale_y_log10(limits=c(NA,NA),sec.axis=sec_axis(~./100,name="Lifetable mortality"))+ 
+  #scale_y_log10(limits=c(NA,NA),sec.axis=sec_axis(~./lifetableScale,name="Lifetable mortality (/year)", breaks = function(axis_limits) 10^seq(floor(log10(axis_limits[1])), ceiling(log10(axis_limits[2]))),
+  #labels = scales::trans_format("log10", scales::math_format(10^.x))))+
+  scale_y_log10(limits=c(NA,NA))+
+  annotation_logticks(sides='lr')+
+  #scale_y_log10()+annotation_logticks(sides='l')+
+  labs(x="Age",y="Loss rate per D (/year)")+
+  #theme_minimal(base_size=20) +
+  theme_classic(base_size=gBaseSize)+
+  theme(legend.position=c(.3,.8),
+        legend.title=element_blank(),
+        legend.background=element_rect(fill="white",colour=NA))
+
+#fix tics:
+#VERSION 2 from CLAUDE
+g2 = ggplot(plotdf,aes(x=t,y=exp(r),ymin=exp(rlow),ymax=exp(rhigh),color=model,fill=model))+
+  geom_pointrange(data=subset(plotdf,grepl("Aneuploidy",model)),pch=16,size=1)+ #euploidy
+  geom_line(data=subset(plotdf,grepl("full",tolower(model))),alpha=1,size=2)+
+  geom_ribbon(data=subset(plotdf,grepl("full",tolower(model))),alpha=.2,colour=NA)+
+  geom_line(data=subset(plotdf,grepl("USA",model)),size=2)+
+  geom_line(data=subset(plotdf,grepl("USA",model)),alpha=.3)+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+    scale_y_log10(limits=c(NA,NA))+
+  #scale_y_log10(limits=c(NA,NA),sec.axis=sec_axis(~./lifetableScale,name="Lifetable mortality (/year)",
+  #  breaks = function(axis_limits) 10^seq(floor(log10(axis_limits[1])), ceiling(log10(axis_limits[2]))),
+  #  labels = scales::trans_format("log10", scales::math_format(10^.x))))+
+  annotation_logticks(sides='l')+
+  labs(x="Age",y="Loss rate per D (/year)")+
+  theme_classic(base_size=gBaseSize)+
+  theme(legend.position=c(.3,.8),
+        legend.title=element_blank(),
+        legend.background=element_rect(fill="white",colour=NA))
+
+# right-hand log ticks, placed in lifetable units (annotation_logticks can only use primary units)
+panel_y_range_log10 = ggplot_build(g)$layout$panel_params[[1]]$y.range
+tick_multiplier = rep(1:9, times = 12)
+secondary_tick_values = tick_multiplier * rep(10^(-8:3), each = 9)
+tick_position_npc = (log10(lifetableScale * secondary_tick_values) - panel_y_range_log10[1]) / diff(panel_y_range_log10)
+tick_length_cm = ifelse(tick_multiplier == 1, 0.3, ifelse(tick_multiplier == 5, 0.2, 0.1))
+ticks_inside_panel = tick_position_npc >= 0 & tick_position_npc <= 1
+right_axis_logticks = grid::segmentsGrob(x0 = unit(1, "npc"), x1 = unit(1, "npc") - unit(tick_length_cm[ticks_inside_panel], "cm"),
+                                         y0 = unit(tick_position_npc[ticks_inside_panel], "npc"), y1 = unit(tick_position_npc[ticks_inside_panel], "npc"))
+g2 = g2 + annotation_custom(right_axis_logticks)
+
+g=g2
+
+g
+
+
+save=T
+if(save)
+{
+ #ggsave(sprintf("%s/results/figure_panels/di_model_vs_lifetable_%s.png",outputDir,model),g,width=8,height=6) 
+ ggsave(sprintf("%s/results/figure_panels/mortality_aneuploidy_atresia.png",outputDir),g,width=8,height=6) 
+ ggsave(sprintf("%s/results/figure_panels/mortality_aneuploidy_atresia.pdf",outputDir),g,width=8,height=6) 
+}
+
+```
+
+#other models
+```{r}
+otherPr=readRDS(sprintf("%s/results/predict_model_selection_by_bootstrap.rds",outputDir))
+```
+
+spline vs usa mort
+```{r}
+ttest=seq(0,65,by=1)
+usaMort = data.frame(t=seq(0,100,by=1),r=log(lifetableScale)+(predict(gusa,data.frame(Age=seq(0,100,by=1)))),
+                     model=sprintf("USA mortality (1990-2010) / %.0f",lifetableScale),rse=0)
+
+otherPr[,"r"]     = otherPr[,"ln_aging_rate_per_s"]
+otherPr[,"rse"]   = otherPr[,"ln_aging_rate_per_sse"]
+otherPr[,"rlow"]  = otherPr[,"r"]-nerr*otherPr[,"rse"]
+otherPr[,"rhigh"] = otherPr[,"r"]+nerr*otherPr[,"rse"]
+
+models=c("weibulldi","splinedi","lineardi")
+names(models)=c("Weibull atresia","Spline atresia","Gompertz atresia")
+plotdf = rbind(subset(otherPr, model %in% models)[,c("t","r","model","rse")],
+              subset(usaMort,t <= 65)
+              )
+
+for (j in 1:length(models))
+{
+  plotdf[,"model"] = gsub(models[j],names(models)[j],plotdf[,"model"])
+}
+
+library(scales)
+get_ggplot_palette <- function(n) {
+  hue_pal()(n)
+}
+
+cols = c("orange2",get_ggplot_palette(length(models)))
+names(cols)=c(usaMort[1,"model"],names(models))
+cols["Gompertz atresia"] = "blue"
+
+plotdf[,"model"] = factor(plotdf[,"model"],names(cols))
+
+g=ggplot(subset(plotdf,t <= 60),aes(x=t,y=exp(r),color=model,fill=model))+
+  geom_line(size=2)+
+  geom_ribbon(aes(ymin=exp(r-rse),ymax=exp(r+rse)),color=NA,alpha=.2)+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  scale_y_log10(limits=c(1e-5,NA), breaks = scales::trans_breaks("log10", function(x) 10^x),
+  labels = scales::trans_format("log10", scales::math_format(10^.x)))+
+  annotation_logticks(sides='l')+
+  labs(x="Age",y="Loss rate per D (/year)")+
+  #theme_minimal() 
+  theme_classic(base_size=gBaseSize)+
+  theme(legend.position=c(.4,.875),
+        legend.title=element_blank(),
+        legend.background=element_rect(fill=NA,colour=NA))
+
+g
+
+
+save=T
+if(save)
+{
+ ggsave(sprintf("%s/results/figure_panels/mortality_by_basis.png",outputDir),g,width=8,height=6) 
+ ggsave(sprintf("%s/results/figure_panels/mortality_by_basis.pdf",outputDir),g,width=8,height=6) 
+}
+```
+
+
+age-related loss >> usage-related loss
+```{r}
+nerr=gNErr
+
+passCols=c("t","lns_mean","boot")
+
+baseCols1 = c("ln_","ln_","ln_","ln_","ln","ln")
+baseCols2  = c("_rate","_rate_per_s","_ratese","_rate_per_sse","Total","Totalse")
+baseCols = c("ln_rate","ln_rate_per_s","ln_ratese","ln_rate_per_sse","lnTotal","lnTotalse")
+#baseCols=sprintf("%s%s",baseCols1,baseCols2)
+
+temp = pr[[1]]
+temp[,"lnfeedbackTotal"] = temp[,"lnfbTotal"]
+temp[,"lnfeedbackTotalse"] = temp[,"lnfbTotalse"]
+temp[,"lntotalTotal"] = temp[,"lnTotal"]
+temp[,"lntotalTotalse"] = temp[,"lnTotalse"]
+
+#models=c("spline","weibull")
+lpop[,"se"]=NA_real_
+plotdf = list(data.frame(temp[,c(passCols,sprintf("%saging%s",baseCols1,baseCols2))],type="atresia"),
+              data.frame(temp[,c(passCols,sprintf("%sfeedback%s",baseCols1,baseCols2))],type="germination"),
+              data.frame(temp[,c(passCols,sprintf("%stotal%s",baseCols1,baseCols2))],type="total")
+              )
+for (i in 1:length(plotdf)) colnames(plotdf[[i]])=c(passCols,baseCols,"type")
+
+plotdf=do.call(rbind,plotdf)
+
+plotdf=subset(plotdf,t <= 60)
+
+
+n = 2
+cols = c(hcl(h = seq(15, 375, length.out = n + 1)[1:n], c = 100, l = 65),"black")
+names(cols)=unique(plotdf[,"type"])
+
+g = ggplot(subset(plotdf),aes(x=t,y=exp(ln_rate),color=type,fill=type))+
+  #stat_summary(geom="line")+
+  geom_line()+
+  geom_ribbon(aes(ymin=exp(ln_rate-nerr*ln_ratese),ymax=exp(ln_rate+nerr*ln_ratese)),alpha=.2,colour=NA)+
+  #scale_y_log10(limits=c(1e2,NA))+ 
+  scale_y_log10(limits=c(1e2,NA), breaks = function(axis_limits) 10^seq(floor(log10(axis_limits[1])), ceiling(log10(axis_limits[2]))),
+  labels = scales::trans_format("log10", scales::math_format(10^.x)))+
+  annotation_logticks(sides='l')+
+  #scale_x_continuous(limits=c(20,60))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(x="Age",y="Follicle loss rate (D/ovary/year)")+
+  theme_classic(base_size=20) +
+  #theme_minimal(base_size=20) +
+  theme(legend.position=c(.8,.8),
+        legend.title=element_blank())
+
+
+ggplot(temp,aes(x=t,y=exp(ln_loss_ratio),ymin=exp(ln_loss_ratio-nerr*ln_loss_ratiose),ymax=exp(ln_loss_ratio+nerr*ln_loss_ratiose)))+
+  geom_line()+
+  geom_ribbon(alpha=.2,colour=NA)+
+    labs(x="Age",y="Follicle loss ratio (atresia/germination)")+
+  theme_classic(base_size=20) +
+  theme(legend.position=c(.8,.8),
+        legend.title=element_blank())
+
+
+temp = subset(temp,t <= 60)
+#temp[,"total_ratio"] = temp[,"agingTotal"]/temp[,"fbTotal"]
+#temp[,"total_ratiose"]    = sqrt((temp[,"agingTotalse"]/temp[,"fbTotal"])^2+(temp[,"agingTotal"]/temp[,"fbTotal"]^2*temp[,"fbTotalse"])^2)
+#gc = ggplot(temp,aes(x=t,y=exp(ln_total_ratio),ymin=exp(ln_total_ratio-ln_total_ratiose),ymax=exp(ln_total_ratio+ln_total_ratiose)))+
+gc = ggplot(temp,aes(x=t,y=exp(ln_loss_ratio),ymin=exp(ln_loss_ratio-nerr*ln_loss_ratiose),ymax=exp(ln_loss_ratio+nerr*ln_loss_ratiose)))+
+  geom_hline(yintercept=1,col='grey')+
+  #geom_vline(xintercept=51,col='grey')+
+  geom_line()+
+  geom_ribbon(alpha=.2,colour=NA)+
+  scale_y_continuous(limits=c(0,NA),breaks=1:6)+
+  #scale_x_continuous(breaks=c(0,20,40,51,60))+
+  scale_x_continuous(breaks=c(0,10,20,30,40,50,60))+
+  #scale_y_log10()+annotation_logticks(sides='l')+
+  labs(x="Age",y="Loss ratio (atresia/germination)")+
+  theme_classic(base_size=20) +
+  theme(legend.position=c(.8,.8),
+        legend.title=element_blank())
+
+
+g
+save=T
+if(save)
+{
+ ggsave(sprintf("%s/results/figure_panels/%s_aging_vs_feedback.png",outputDir,rootName),g,width=8,height=6)
+ ggsave(sprintf("%s/results/figure_panels/%s_aging_vs_feedback.pdf",outputDir,rootName),g,width=8,height=6)
+
+ggsave(sprintf("%s/results/figure_panels/%s_total_loss_ratio.png",outputDir,rootName),gc,width=8,height=6)
+ggsave(sprintf("%s/results/figure_panels/%s_total_loss_ratio.pdf",outputDir,rootName),gc,width=8,height=6) 
+
+}
+
+
+```
+
+#intervention tuning
+```{r}
+prInt=read.csv(sprintf("%s/results/di_model_tuning.csv",outputDir))
+```
+
+```{r}
+ggplot(subset(prInt,intPar=="lnk"),aes(x=intStart,y=scale,z=dtave))+
+  geom_contour_filled()+
+  scico::scale_fill_scico_d(palette = 'roma')+
+  scale_y_log10()+annotation_logticks(sides='l')+
+  labs(y="AMH fold change (via k)",x="Onset time",fill="E[dt]")+
+  theme_classic(base_size=20)
+
+ggplot(subset(prInt,intPar=="skill"),aes(x=intStart,y=scale,z=dtave))+
+  geom_contour_filled()+
+  geom_hline(yintercept=.5,lty=1,size=1,color='grey25')+
+  scico::scale_fill_scico_d(palette = 'roma')+
+  scale_y_log10()+annotation_logticks(sides='l')+
+    labs(y="Follicle fold change (via k)",x="Onset time",fill="E[dt]")+
+  theme_classic(base_size=20)
+
+ggplot(subset(prInt,intPar=="b01"),aes(x=intStart,y=scale,z=dtave))+
+  geom_contour_filled()+
+  scico::scale_fill_scico_d(palette = 'roma')+
+  scale_y_log10()+annotation_logticks(sides='l')+
+    labs(y="Atresia fold change (via k)",x="Onset time",fill="E[dt]")+
+  theme_classic(base_size=20)
+```
+
+#AMH heterozygous/null validation
+-from di_model_amh_null.Rmd
+```{r}
+fromPuberty=TRUE
+
+#tsc = 28/4.5/12#cycling rate times months to years ~1/2 #rough guess (should be germination rate) #doesnt' fit
+tsc = 24/12 #Faddy and Gosden 1995 quote this without context 
+  #faddy and gosden say 1/30; coxworth and hawkes 2010 models could justify 1/24 to 1/85, I prefer the fits on the 1/24 to 1/33
+#estropause timing is ~1/40
+aggData=read.csv(sprintf("%s/results/amh_null_fit_humans.csv",outputDir))
+aggDataHalf=read.csv(sprintf("%s/results/amh_het_fit_humans.csv",outputDir))
+plotdf = read.csv(sprintf("%s/results/amh_mouse.csv",outputDir))
+
+mshift=0
+if(fromPuberty)
+{
+  tpm = 25/365.25*12
+  tph = 11
+  #plotdf[,"t"] = (plotdf[,"age"]-tpm)*tsc+tph
+  mshift = tph-tsc*tpm
+  plotdf[,"t"] = tsc*plotdf[,"age"]+mshift
+    
+  aggData[,"r"]     = aggData[,"rp"]
+  aggData[,"rlow"]  = aggData[,"rplow"]
+  aggData[,"rhigh"] = aggData[,"rphigh"]
+
+  aggDataHalf[,"r"]     = aggDataHalf[,"rp"]
+  aggDataHalf[,"rlow"]  = aggDataHalf[,"rplow"]
+  aggDataHalf[,"rhigh"] = aggDataHalf[,"rphigh"]
+}
+
+breaks=seq(0,60,by=20)
+breaks=c(0,seq(10,50,by=20))
+#breaks=seq(0,60,by=10)
+mmo = (breaks - mshift)/tsc
+labs=sprintf("%s y",breaks)
+#labs=sprintf("%s y / %.1f mo",breaks,round(mmo,1)) #ugly
+
+labs[1]=breaks[1]
+
+g=ggplot(plotdf,aes(x=age,y=r,colour=label,fill=label))+
+  geom_hline(yintercept=1,col='grey')+
+  geom_pointrange(aes(x=t,y=r,ymin=(r-rse),ymax=(r+rse),shape=study),position=position_dodge(.5))+
+  #geom_line(data=simData,aes(group=boot),alpha=.15)+
+  #geom_line(data=simDataHalf,aes(group=boot),alpha=.15)+
+  geom_line(data=aggData)+
+  geom_line(data=aggDataHalf)+
+  geom_ribbon(data=aggData,aes(x=age,ymin=rlow,ymax=rhigh),colour=NA,alpha=.2)+
+  geom_ribbon(data=aggDataHalf,aes(x=age,ymin=rlow,ymax=rhigh),colour=NA,alpha=.2)+
+  #scale_y_log10()+scale_x_log10()+annotation_logticks(sides='bl')
+    scale_y_log10()+annotation_logticks(sides='l')+
+ #scale_x_continuous(sec.axis = sec_axis(~ (.-mshift)/tsc, name = "Age (mouse months)"))+
+  scale_x_continuous(breaks=breaks,labels=labs,limits=c(0,60))+
+  #labs(x="Age (years, human-equivalent)",y=bquote(frac(D[control],D[case])))+
+  labs(x="Age (human years; mouse months)",y=bquote(frac(D[control],D[case])))+
+  theme_classic(base_size=20)+
+  theme(legend.title=element_blank(),
+        legend.position=c(.225,.8),
+        legend.background=element_rect(fill=NA,colour=NA),
+        axis.title.y = element_text(angle=0,vjust=.5))
+
+#add mouse tics
+mouseTics=T
+if(mouseTics)
+{
+  mouse_month_ticks <- c(1,6, 12, 18, 24, 30)
+  #mouse_month_ticks = round( (c(10,30, 50) - mshift)/tsc,1 )
+  mouse_month_tick_positions <- tsc * mouse_month_ticks + mshift
+
+  
+g = g +
+  geom_rug(data = data.frame(age = mouse_month_tick_positions), aes(x = age), #tics
+           sides = "b", length = unit(.02, "npc"), inherit.aes = FALSE) + 
+  annotate("text", x = mouse_month_tick_positions, y = 0, vjust = -1.2, # text #vjust = -1.5
+           label = paste0(mouse_month_ticks, " mo"), size = 5)
+
+}
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/amh_null_fit_humans_vs_mice.png",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/amh_null_fit_humans_vs_mice.pdf",outputDir),g,width=8,height=6)
+
+}
+```
+
+#single oophorectomy
+-all I have is median info for Brennand, but I use it in the average delta too (since they used a smooth model)
+```{r}
+load=T
+hrOophFile=sprintf("%s/results/hrooph_data.csv",outputDir)
+dtOophFile=sprintf("%s/results/dtooph_data.csv",outputDir)
+if(file.exists(hrOophFile) & load)
+{
+    hrOoph=read.csv(hrOophFile)
+    dtOoph=read.csv(dtOophFile)
+} else
+{
+ stop("go to ooph_data.Rmd")
+}
+```
+
+
+move this to another file
+```{r}
+nerr=gNErr
+includeFaddy=FALSE
+mod="linear"
+names(mod)="Gompertz"
+#file = sprintf("%s/results/di_fixrtrs_model_%s_single_ooph_sim.csv",outputDir,mod)
+file  = sprintf("%s/results/di_model_ll_linear_single_ooph_sim.csv",outputDir)
+plotdf = subset(read.csv(file),tooph > 18)
+plotdf[,"type"]="Model"
+addNoFB=FALSE
+if(addNoFB)
+{
+  filenofb  = sprintf("%s/results/di_model_ll_linear_nofb_single_ooph_sim.csv",outputDir)
+  plotdfnofb = subset(read.csv(filenofb),tooph > 18)
+  #stop("to do: incorporate a no fb line")
+
+  plotdfnofb[,"type"]="Model without feedback (k >> D)"
+  plotdfnofb[,"group"]="Model without feedback (k >> D)"
+  plotdf = rbind(plotdf,plotdfnofb)
+}
+
+
+plotdf[,"tm50ref"] = plotdf[,"t50ref"]
+plotdf[,"tm50"] = plotdf[,"t50"]
+plotdf[,"tm50se"] = plotdf[,"t50se"]
+plotdf[,"tmave"] = plotdf[,"tm"]
+plotdf[,"tmavese"] = plotdf[,"tmse"]
+
+plotdf[,"t"] = plotdf[,"tooph"]
+plotdf[,"tlow"]=NA
+plotdf[,"thigh"]=NA
+
+
+plotdf[,"t50"] = plotdf[,"tm50"]
+plotdf[,"t50low"] =plotdf[,"tm50"]-nerr*plotdf[,"tm50se"]
+plotdf[,"t50high"]=plotdf[,"tm50"]+nerr*plotdf[,"tm50se"]
+
+plotdf[,"tave"]= plotdf[,"tmave"]
+plotdf[,"tavelow"] =plotdf[,"tmave"]-nerr*plotdf[,"tmavese"]
+plotdf[,"tavehigh"]=plotdf[,"tmave"]+nerr*plotdf[,"tmavese"]
+
+plotdf[,"dtavelow"]= plotdf[,"dtave"]
+plotdf[,"dtavelow"] =plotdf[,"dtave"]-nerr*plotdf[,"dtavese"]
+plotdf[,"dtavehigh"]=plotdf[,"dtave"]+nerr*plotdf[,"dtavese"]
+
+smoothDT = T
+if (smoothDT)
+{
+  groups = unique(plotdf[,"group"])
+  for (i in 1:length(groups))
+  {
+    logi = plotdf[,"group"]==groups[i]
+    lo <- loess(dtavelow ~ t, data = plotdf[logi,], span = 0.3)
+    plotdf[logi,"dtavelow"] = predict(lo, newdata = plotdf[logi,])
+  
+    lo <- loess(tavehigh ~ t, data = plotdf[logi,], span = 0.3)
+    plotdf[logi,"tavehigh"] = predict(lo, newdata = plotdf[logi,])
+    
+    logi = plotdf[,"group"]==groups[i]
+    lo <- loess(dt50low ~ t, data = plotdf[logi,], span = 0.3)
+    plotdf[logi,"dt50low"] = predict(lo, newdata = plotdf[logi,])
+  
+    lo <- loess(dt50high ~ t, data = plotdf[logi,], span = 0.3)
+    plotdf[logi,"dt50high"] = predict(lo, newdata = plotdf[logi,])
+  }
+
+}
+
+#add observed data and competing model
+
+tmref=median(plotdf[,"tm50ref"])
+instMeno = data.frame(dt=seq(0,4,length=101))
+instMeno[,"x"] = tmref-instMeno[,"dt"]
+instMeno[,"t"] = tmref-instMeno[,"dt"]
+
+update = rbind(
+              data.frame(t=hrOoph[,"age"],tlow=hrOoph[,"agelow"],thigh=hrOoph[,"agehigh"],
+                    type=hrOoph[,"type"],
+                    t50=NA_real_,hr=hrOoph[,"hr"],
+                    t50low=NA_real_,t50high=NA_real_,
+                    tave=NA_real_,
+                    tavelow=NA_real_,tavehigh=NA_real_,
+                    hrlow=hrOoph[,"hrlow"],hrhigh=hrOoph[,"hrhigh"],
+                    dt50=NA_real_,
+                    dt50low=NA_real_,dt50high=NA_real_,
+                    dtave=NA_real_,
+                    dtavelow=NA_real_,dtavehigh=NA_real_,
+                    group=hrOoph[,"study"]),
+              data.frame(t=dtOoph[,"age"],tlow=dtOoph[,"agelow"],thigh=dtOoph[,"agehigh"], #tm is t50
+                    type=dtOoph[,"type"],
+                    t50=dtOoph[,"tm"],hr=NA_real_,
+                    t50low=dtOoph[,"tmlow"],t50high=dtOoph[,"tmhigh"],
+                    tave=dtOoph[,"tm"],
+                    tavelow=dtOoph[,"tmlow"],tavehigh=dtOoph[,"tmhigh"],
+                    hrlow=NA_real_,hrhigh=NA_real_,
+                    dt50=dtOoph[,"dt"],
+                    dt50low=dtOoph[,"dtlow"],dt50high=dtOoph[,"dthigh"],
+                    dtave=dtOoph[,"dtave"],
+                    dtavelow=dtOoph[,"dtavelow"],dtavehigh=dtOoph[,"dtavehigh"],
+                    group=dtOoph[,"study"]),
+              data.frame(t=instMeno[,"x"],tlow=NA_real_,thigh=NA_real_,
+                    type="model",
+                    t50=instMeno[,"t"],hr=NA_real_,
+                    t50low=NA_real_,t50high=NA_real_,
+                    tave=instMeno[,"t"],
+                    tavelow=NA_real_,tavehigh=NA_real_,
+                    hrlow=NA_real_,hrhigh=NA_real_,
+                    dt50=-instMeno[,"dt"],
+                    dt50low=NA_real_,dt50high=NA_real_,
+                    dtave=-instMeno[,"dt"],
+                    dtavelow=NA_real_,dtavehigh=NA_real_,
+                    group="Surgery causes menopause")
+)
+           
+         
+
+plotdf = rbind(plotdf[,colnames(update)],update)
+
+plotdf=plotdf[sort.list(plotdf[,"t"]),]
+
+plotdf = subset(plotdf, t < 100) #drop control
+
+if(!includeFaddy)
+{
+  plotdf=subset(plotdf,group!="Faddy et al")
+}
+
+plotdf[,"dtType"] = "mean"
+plotdf[plotdf[,"group"]=="Brennand et al","dtType"] = "median"
+
+#drop weibull
+plotdf=subset(plotdf,group!="Our prediction (Weibull)")
+model=setdiff(model,"weibull")
+
+#rename
+plotdf[,"group"]=gsub("Our prediction (linear)","Model prediction",plotdf[,"group"],fixed=TRUE)
+
+g = unique(plotdf[,"group"])
+library(scales)
+cols =  hue_pal()(length(g))
+names(cols) = g
+cols[g=="Model prediction"]="blue"
+#cols[g==sprintf("Our prediction (%s)",mod)]="blue"
+#cols[g==sprintf("Our prediction (%s)",names(models)[2])]="grey"
+cols[g=="Faddy et al"]="grey"
+cols[g=="Surgery causes menopause"]="black"
+cols[g=="Model without feedback (k >> D)"]="grey50"
+
+ggplot(plotdf,aes(x=t,y=t50,ymin=t50low,ymax=t50high,colour=group))+
+  geom_point()+
+  geom_errorbar(width=0)+
+  geom_errorbarh(height=0,aes(xmin=tlow,xmax=thigh))
+
+
+g= ggplot(plotdf,aes(x=t,y=t50,ymin=t50low,ymax=t50high,colour=group,fill=group))+
+  geom_abline(slope=1,intercept=0,lty=2)+
+  geom_line(data=subset(plotdf,grepl("Model",group)))+
+    geom_ribbon(data=subset(plotdf,grepl("Model",group)),alpha=.25,colour=NA)+
+  geom_line(data=subset(plotdf,grepl("Surgery causes",group)),lty=2,size=.5)+
+  #geom_smooth(data=subset(plotdf,group=="Faddy et al"),formula=y~x*I(x >= 30 & x <= 37)+x*I(x > 37),method='lm')+
+  geom_smooth(data=subset(plotdf,group=="Faddy et al"),formula=y~pmax(0,x-29.25)*I(x <= 36.25),method='lm',size=.5)+
+  geom_point(data=subset(plotdf,group=="Rosendahl et al"))+
+  #geom_line(data=subset(plotdf,type=="model"))+
+  geom_errorbar(data=subset(plotdf,group=="Rosendahl et al"),width=0)+
+  geom_errorbarh(data=subset(plotdf,group=="Rosendahl et al"),height=0,aes(xmin=tlow,xmax=thigh))+
+  geom_line(data=subset(plotdf,group=="Brennand et al"))+
+  geom_ribbon(data=subset(plotdf,group=="Brennand et al"),alpha=.25,colour=NA)+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(y="Age of FMP",x="Age at surgery",colour="",fill="")+
+  #theme_minimal(base_size=20)
+  theme_classic(base_size=20)+
+  theme(legend.title=element_blank())
+g
+save=T
+if(save) ggsave(sprintf("%s/results/shet_ooph_tm_%s.png",outputDir,names(mod)),g,width=8,height=6)
+
+
+g= ggplot(plotdf,aes(x=t,y=-dt50,ymin=-dt50low,ymax=-dt50high,colour=group,fill=group))+
+  geom_line(data=subset(plotdf,grepl("Model",group)))+
+    geom_ribbon(data=subset(plotdf,grepl("Model",group)),alpha=.25,colour=NA)+
+  #geom_smooth(data=subset(plotdf,group=="Faddy et al"),formula=y~pmax(0,x-29.25)*I(x <= 36.25),method='lm',size=.5)+
+  geom_point(data=subset(plotdf,group=="Rosendahl et al"))+
+  #geom_line(data=subset(plotdf,type=="model"))+
+  geom_errorbar(data=subset(plotdf,group=="Rosendahl et al"),width=0)+
+  geom_errorbarh(data=subset(plotdf,group=="Rosendahl et al"),height=0,aes(xmin=tlow,xmax=thigh))+
+  geom_line(data=subset(plotdf,group=="Brennand et al" & !duplicated(t)))+
+  geom_ribbon(data=subset(plotdf,group=="Brennand et al" & !duplicated(t)),alpha=.25,colour=NA)+
+  #geom_smooth(data=subset(plotdf,group=="Brennand et al"))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(y="Median years lost",x="Age at surgery",colour="",fill="")+
+  #theme_minimal(base_size=20)
+  theme_classic(base_size=gBaseSize)+
+  theme(legend.position=c(.5,.9))
+
+
+#instant menopause:
+#g = g +geom_abline(slope=-1,intercept=51,lty=2,col="grey") #instant menopause
+#g = g + geom_segment(data=data.frame(y=2.5,yend=0,x=50.8375-2.5,xend=50.8375),aes(x=x,xend=xend,y=y,yend=yend),lty=2,col="grey",inherit.aes=F)
+
+g
+save=T
+if(save)
+{
+   ggsave(sprintf("%s/results/figure_panels/single_ooph_dt50_%s.png",outputDir,names(mod)),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/single_ooph_dt50_%s.pdf",outputDir,names(mod)),g,width=8,height=6)
+}
+
+
+g= ggplot(plotdf,aes(x=t,y=-dtave,ymin=-dtavelow,ymax=-dtavehigh,colour=group,fill=group))+
+  geom_line(data=subset(plotdf,grepl("Model",group)))+
+    geom_ribbon(data=subset(plotdf,grepl("Model",group)),alpha=.25,colour=NA)+
+  #geom_smooth(data=subset(plotdf,group=="Faddy et al"),formula=y~x*I(x >= 30 & x <= 37)+x*I(x > 37),method='lm')+
+  #geom_line(data=subset(plotdf,grepl("Surgery causes",group)),lty=2,size=.5)+
+  geom_smooth(data=subset(plotdf,group=="Faddy et al"),formula=y~pmax(0,x-29.25)*I(x <= 36.25),method='lm',size=.5)+
+  geom_point(data=subset(plotdf,group=="Rosendahl et al"))+
+  #geom_line(data=subset(plotdf,type=="model"))+
+  geom_errorbar(data=subset(plotdf,group=="Rosendahl et al"),width=0)+
+  geom_errorbarh(data=subset(plotdf,group=="Rosendahl et al"),height=0,aes(xmin=tlow,xmax=thigh))+
+  geom_line(data=subset(plotdf,group=="Brennand et al" & !duplicated(t)))+
+  geom_ribbon(data=subset(plotdf,group=="Brennand et al" & !duplicated(t)),alpha=.25,colour=NA)+
+  #geom_smooth(data=subset(plotdf,group=="Brennand et al"))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(y="Years lost",x="Age at surgery",colour="",fill="")+
+  #theme_minimal(base_size=20)
+  theme_classic(base_size=gBaseSize)+
+  theme(legend.position=c(.5,.9))
+
+#instant menopause:
+#g = g +geom_abline(slope=-1,intercept=51,lty=2,col="grey") #instant menopause
+#g = g + geom_segment(data=data.frame(y=2.5,yend=0,x=50.8375-2.5,xend=50.8375),aes(x=x,xend=xend,y=y,yend=yend),lty=2,col="grey",inherit.aes=F)
+
+g
+save=T
+if(save) 
+{
+  ggsave(sprintf("%s/results/figure_panels/single_ooph_dtave_%s.png",outputDir,names(mod)),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/single_ooph_dtave_%s.pdf",outputDir,names(mod)),g,width=8,height=6)
+}
+
+temp = plotdf[,c("t","tlow","thigh","dtave","dtavelow","dtavehigh","group","dtType")]
+tempup = plotdf[grepl("Model",plotdf[,"group"]),c("t","tlow","thigh","dt50","dt50low","dt50high","group","dtType")]
+tempup[,"dtType"]="median"
+colnames(tempup)=colnames(temp)
+temp = rbind(temp,tempup)
+
+g= ggplot(temp,aes(x=t,y=-dtave,ymin=-dtavelow,ymax=-dtavehigh,colour=group,fill=group,linetype=dtType))+
+  geom_line(data=subset(temp,grepl("Model",group)))+
+    geom_ribbon(data=subset(temp,grepl("Model",group)),alpha=.25,colour=NA)+
+  geom_point(data=subset(temp,group=="Rosendahl et al"))+
+  geom_errorbar(data=subset(temp,group=="Rosendahl et al"),width=0)+
+  geom_errorbarh(data=subset(temp,group=="Rosendahl et al"),height=0,aes(xmin=tlow,xmax=thigh))+
+  geom_line(data=subset(temp,group=="Brennand et al" & !duplicated(t)))+
+  geom_ribbon(data=subset(temp,group=="Brennand et al" & !duplicated(t)),alpha=.25,colour=NA)+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(y="Years lost",x="Age at surgery",colour="",fill="",linetype="")+
+  #theme_minimal(base_size=20)
+  theme_classic(base_size=gBaseSize)+
+  theme(legend.position=c(.4,.2),
+        legend.box = "horizontal"
+        )
+
+#instant menopause:
+#g = g +geom_abline(slope=-1,intercept=51,lty=2,col="grey") #instant menopause
+#g = g + geom_segment(data=data.frame(y=2.5,yend=0,x=50.8375-2.5,xend=50.8375),aes(x=x,xend=xend,y=y,yend=yend),lty=2,col="grey",inherit.aes=F)
+
+g
+save=T
+if(save)
+{
+   ggsave(sprintf("%s/results/figure_panels/single_ooph_dt_comb_%s.png",outputDir,names(mod)),g,width=8,height=6)
+   ggsave(sprintf("%s/results/figure_panels/single_ooph_dt_comb_%s.pdf",outputDir,names(mod)),g,width=8,height=6)
+}
+
+
+
+ymax=3
+plotdf[,"hrhigh"]=pmin(ymax,plotdf[,"hrhigh"])
+
+g= ggplot(plotdf,aes(x=t,y=hr,ymin=hrlow,ymax=hrhigh,colour=group,fill=group))+
+  geom_line(data=subset(plotdf,grepl("Model",group)))+
+    geom_ribbon(data=subset(plotdf,grepl("Model",group)),alpha=.25,colour=NA)+
+  geom_point(data=subset(plotdf,type=="data"))+
+  #geom_line(data=subset(plotdf,type=="model"))+
+  geom_errorbar(data=subset(plotdf,type=="data"),width=0)+
+  geom_errorbarh(data=subset(plotdf,type=="data"),height=0,aes(xmin=tlow,xmax=thigh))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(y="Menopause hazard ratio",x="Age at surgery",colour="",fill="")+
+  #theme_minimal(base_size=20)
+  theme_classic(base_size=gBaseSize)+
+  theme(legend.position="none")
+g
+save=T
+if(save) 
+{
+  ggsave(sprintf("%s/results/figure_panels/single_ooph_hr_%s.png",outputDir,names(mod)),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/single_ooph_hr_%s.pdf",outputDir,names(mod)),g,width=8,height=6)
+}
+
+```
+
+```{r}
+```
+
+#chemo
+-from di_model_chemo_vs_age.Rmd
+```{r}
+load=T
+file=sprintf("%s/results/chemo_vs_age_int.rds",outputDir)
+
+if(file.exists(file) &load)
+{
+  ml = readRDS(file)
+} else
+{
+  stop("check di_model_chemo_vs_age.Rmd")
+}
+
+stats = read.csv(sprintf("%s/data/chemo_vs_age.csv",outputDir))
+stats[,"Experiment"] = "Swerdlow et al 2014 \nHodgkin's \u2265 6 cycles alkylating"
+
+```
+oktem and oktay
+problematic data (from biopsy)
+```{r}
+oktemChemo = read.csv(sprintf("%s/data/chemo_primordial.csv",outputDir))
+
+ggplot(subset(x,alkylating_exposure_derived%in%c("None","Alkylating")),aes(x=age_y,y=follicle_density_per_mm2,colour=alkylating_exposure_derived,shape=alkylating_exposure_derived))+
+  geom_point()+
+  #geom_smooth()+
+  scale_y_log10()+annotation_logticks(sides='l')
+
+ggplot(subset(x,alkylating_exposure_derived%in%c("None","Alkylating")),aes(x=cut(age_y,c(0,25,35,Inf)),y=follicle_density_per_mm2,colour=alkylating_exposure_derived,shape=alkylating_exposure_derived))+
+  geom_boxplot()+
+  scale_y_log10()+annotation_logticks(sides='l')
+
+#take only significantly > 0
+x[,"agef"] = cut(x[,"age_y"],c(0,25,35,Inf))
+print(summary(lm(log(follicle_density_per_mm2)~alkylating_exposure_derived+agef,subset(x,follicle_density_per_mm2 >= 1.96*follicle_density_se & alkylating_exposure_derived%in%c("None","Alkylating")))))
+
+#cladue:
+oktem = data.frame(age=c(23,32.5,38),ratio=c(0.426558264415054,0.282588918898431,0.666666666666666
+),
+                   ratiolow=c(0.259052788072544,0.15943162300417,0.086938707130671),
+                   ratiohigh=c(0.702374038490678,0.500882419556724,5.11215842877019),
+                   label="Oktem and Oktay"
+                   )
+```
+
+```{r}
+library(MASS)
+
+follicle_data = subset(oktemChemo,alkylating_exposure_derived%in%c("None","Alkylating"))
+follicle_data[,"exposure_group"] = follicle_data[,"alkylating_exposure_derived"]
+
+follicle_data$relative_se <- follicle_data$follicle_density_se /
+                             follicle_data$follicle_density_per_mm2
+
+# NB variance function fitted to the reported SEs, using all 26 patients because it
+# describes the counting method, not the groups: relative_se^2 = 1/(density*A) + 1/theta
+variance_misfit <- function(p)
+  sum((log(follicle_data$relative_se^2) -
+       log(exp(p[1]) / follicle_data$follicle_density_per_mm2 + exp(p[2])))^2)
+variance_fit <- optim(log(c(0.05, 0.05)), variance_misfit,
+                      control = list(reltol = 1e-12, maxit = 20000))
+effective_area_mm2 <- 1 / exp(variance_fit$par[1])
+nb_theta           <- 1 / exp(variance_fit$par[2])
+
+# alkylating vs untreated, ages 20+ (no alkylating patient is younger)
+model_data <- follicle_data[follicle_data$alkylating_exposure_derived %in%
+                            c("None", "Alkylating"), ]
+model_data$follicles_counted <- round(model_data$follicle_density_per_mm2 *
+                                      effective_area_mm2)
+model_data$log_area      <- log(effective_area_mm2)
+model_data$is_alkylating <- as.integer(model_data$alkylating_exposure_derived == "Alkylating")
+model_data$age_bin       <- cut(model_data$age_y, breaks = c(20, 26, 34, 50),
+                                right = FALSE, labels = c("20-25 y", "26-33 y", "34+ y"))
+model_data <- model_data[!is.na(model_data$age_bin), ]
+
+per_bin_model <- glm(follicles_counted ~ age_bin + age_bin:is_alkylating,
+                     family = negative.binomial(theta = nb_theta, link = "log"),
+                     offset = log_area, data = model_data)
+
+ratios    <- exp(coef(per_bin_model)[grep(":is_alkylating$", names(coef(per_bin_model)))])
+intervals <- exp(suppressMessages(confint(per_bin_model, parm = names(ratios))))
+print(round(cbind(ratio = ratios, intervals), 3))
+
+
+C=summary(per_bin_model)$coefficients
+oktem = data.frame(age=c(23,32.5,38),ratio=ratios,
+                   ratiolow=intervals[,1],
+                   ratiohigh=intervals[,2],
+                   label="Oktem and Oktay"
+                   )
+
+oktem[,"dlns_mean_int_vs_self"] = log(oktem[,"ratio"])
+oktem[,"low"] = log(oktem[,"ratiolow"])
+oktem[,"high"] = log(oktem[,"ratiohigh"])
+```
+
+how many follicles did we lose during the intervention?
+```{r}
+library(ggrepel)
+center=5.20
+dt=0.28
+fitValues = c(center,center-nerr*dt,center+nerr*dt)
+
+print("atresia-fold change:")
+print(exp(fitValues ))
+
+print("dba:")
+print(fitValues/median(mpar[,"b02"] ))
+
+temp=subset(ml[[1]],intPar=="b01" & intStart <40)
+fit = subset(temp,round(delta,2)==round(fitValues[1],2))
+low = subset(temp,round(delta,2)==round(fitValues[2],2))
+high = subset(temp,round(delta,2)==round(fitValues[3],2))
+fit[,"low"]   = low[match(fit[,"intStart"],low[,"intStart"]),"dlns_mean_int_vs_self"]
+fit[,"high"] = high[match(fit[,"intStart"],high[,"intStart"]),"dlns_mean_int_vs_self"]
+
+d = temp[,"delta"]
+closestDelta = d[which.min(abs(d-(fitValues[1]-log(5))))]
+fit2 = subset(temp,round(delta,2)==round(closestDelta,2))
+fit2[,"label"] = "Half dose"
+
+#interpolate
+g = gam(dlns_mean_int_vs_self~te(delta,intStart,k=11),data=subset(ml[[1]],intPar=="b01" & intStart <40))
+
+print("probs:")
+print(data.frame(age=seq(10,60,by=1),
+                 prob=100-100*exp(predict(g,data.frame(intStart=seq(10,60,by=1),delta=fitValues[1]),type="response")),
+                 low=100-100*exp(predict(g,data.frame(intStart=seq(10,60,by=1),delta=fitValues[2]),type="response")),
+                high=100-100*exp(predict(g,data.frame(intStart=seq(10,60,by=1),delta=fitValues[3]),type="response"))
+                 )
+      )
+
+subfit = data.frame(intStart=seq(10,40,by=1),delta=fitValues[1])
+pred = predict(g,subfit,se=T)
+subfit[,"dlns_mean_int_vs_self"] = pred[[1]]
+subfit[,"low"] =  predict(g,data.frame(intStart=seq(10,40,by=1),delta=fitValues[2]))
+subfit[,"high"] =  predict(g,data.frame(intStart=seq(10,40,by=1),delta=fitValues[3]))
+subfit[,"age_low"]=NA
+subfit[,"age_high"]=NA
+
+subfit[,"Dlost"] = 100-100*exp(subfit[,"dlns_mean_int_vs_self"])
+
+print(subfit)
+
+subfit = subset(subfit,intStart%in%c(10,20,30))
+
+refPar=apply(mpar,2,median)
+
+#toy model
+#exp: assume dS/dt ~= -r*S over the time period, then we get S ~ exp(-r*dt*dpar)
+toy = data.frame(t=seq(0,60,by=1))
+dt=.5 #6 months chemo
+
+r=exp(toy[,"t"]*refPar[["b02"]]+refPar[["b01"]]+fitValues[1]) #exp model aging only
+#sapp = approxfun(x=pr[[1]][,"t"],y=pr[[1]][,"lns_mean"])
+#r=exp(toy[,"t"]*refPar[["b02"]]+refPar[["b01"]]+fitValues[1])+exp(fitPar[["logp"]])*plogis(sapp(toy[,"t"])-fitPar[["k"]]) #exp + feedback
+toy[,"s"] = exp( -dt*r ) #survival
+toy[,"d"] = 100-100*toy[,"s"] #death
+
+
+plotdf = rbind(
+              data.frame(fit[,c("intStart","dlns_mean_int_vs_self","low","high")],label="Full model"),
+              data.frame(intStart=toy[,"t"],dlns_mean_int_vs_self=log(toy[,"s"]),low=NA,high=NA,label="Exp approx")
+                    )
+  
+#fit[,"label"]="Model"
+subfit[,"label"]="Full model"
+cols = c(Model="blue",Approx="green4")
+#names(cols)=c(fit[1,"label"],subfit[1,"label"])
+names(cols)=c("Full model","Exp approx")
+
+plotdf[,"label"] = factor(plotdf[,"label"],names(cols))
+
+g = ggplot(plotdf,aes(x=intStart,y=100-100*exp(dlns_mean_int_vs_self),colour=label,fill=label))+
+  geom_hline(yintercept=100,col='grey',size=1)+
+  #geom_hline(yintercept=25,col='grey',size=.5)+geom_hline(yintercept=50,col='grey',size=.5)+geom_hline(yintercept=75,col='grey',size=.5)+
+  geom_line(size=2)+
+  geom_ribbon(aes(ymin=100-100*exp(low),ymax=100-100*exp(high)),col=NA,alpha=.2)+
+  geom_point(data=subfit)+
+  #geom_errorbar(data=subfit,aes(ymin=low,ymax=high),width=0)+
+  #geom_errorbarh(data=subfit,aes(xmin=age_low,xmax=age_high),height=0)+
+  #geom_text_repel(data=subfit,aes(label=sprintf("Age %.0f; %.1f%% lost\n(%.1f-%.1f%%)",intStart,100-100*exp(dlns_mean_int_vs_self),100-100*exp(low),100-100*exp(high))),show.legend=F,seed=123,nudge_x=7,nudge_y=-10,size=6)+
+  geom_text_repel(data=subfit,aes(label=sprintf("Age %.0f; %.1f%%",intStart,100-100*exp(dlns_mean_int_vs_self))),show.legend=F,seed=123,nudge_x=7,nudge_y=-10,size=6)+
+  scale_y_continuous(limits=c(0,110),breaks=seq(0,100,by=25),labels=sprintf("%s%%",seq(0,100,by=25)))+
+  #scale_y_log10(limits=c(20,100))+annotation_logticks(sides='l')+
+  scale_x_continuous(limits=c(0,40))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(x="Treatment Age",y="%D removed by chemo",shape="",color="",fill="")+
+  #guides(shape = guide_legend(ncol = 2,nrow=1))+
+  theme_classic(base_size=20*1.5)+
+  theme(legend.position=c(.25,.82),
+        legend.background=element_rect(fill=NA,colour=NA))
+
+
+addOktem=F
+if(addOktem)
+{
+  g=g+geom_pointrange(data=subset(oktem, high < 1),aes(x=age,y=100-100*exp(dlns_mean_int_vs_self),ymin=100-100*exp(low),ymax=100-100*exp(high)))
+  g=g+  geom_line(data=fit2,size=1)
+}
+
+g
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/chemo_vs_age_kill_fraction.pdf",outputDir),g,width=8,height=6)
+
+
+}
+```
+
+#version 2 with oktem
+```{r}
+library(ggrepel)
+center=5.20
+dt=0.28
+fitValues = c(center,center-nerr*dt,center+nerr*dt)
+
+print("atresia-fold change:")
+print(exp(fitValues ))
+
+print("dba:")
+print(fitValues/median(mpar[,"b02"] ))
+
+temp=subset(ml[[1]],intPar=="b01" & intStart <40)
+fit = subset(temp,round(delta,2)==round(fitValues[1],2))
+low = subset(temp,round(delta,2)==round(fitValues[2],2))
+high = subset(temp,round(delta,2)==round(fitValues[3],2))
+fit[,"low"]   = low[match(fit[,"intStart"],low[,"intStart"]),"dlns_mean_int_vs_self"]
+fit[,"high"] = high[match(fit[,"intStart"],high[,"intStart"]),"dlns_mean_int_vs_self"]
+
+d = unique(temp[,"delta"])
+#oktem used much lower dosages
+#5× to 8× for group-level comparisons; 2.5× to 27×
+targetDose=fitValues[1]-log(4) #13100/2400=5.5
+closestDelta = d[which.min(abs(d-targetDose))]
+fit2 = subset(temp,round(delta,2)==round(closestDelta,2))
+fit2[,"label"] = "Half dose"
+fit2[,"low"]   = NA
+fit2[,"high"]  = NA
+
+#interpolate
+g = gam(dlns_mean_int_vs_self~te(delta,intStart,k=11),data=subset(ml[[1]],intPar=="b01" & intStart <40))
+
+print("probs:")
+
+print(data.frame(age=seq(10,60,by=1),
+                 prob=100-100*exp(predict(g,data.frame(intStart=seq(10,60,by=1),delta=fitValues[1]),type="response")),
+                 low=100-100*exp(predict(g,data.frame(intStart=seq(10,60,by=1),delta=fitValues[2]),type="response")),
+                high=100-100*exp(predict(g,data.frame(intStart=seq(10,60,by=1),delta=fitValues[3]),type="response"))
+                 )
+      )
+
+subfit = data.frame(intStart=seq(10,40,by=1),delta=fitValues[1])
+pred = predict(g,subfit,se=T)
+subfit[,"dlns_mean_int_vs_self"] = pred[[1]]
+subfit[,"low"] =  predict(g,data.frame(intStart=seq(10,40,by=1),delta=fitValues[2]))
+subfit[,"high"] =  predict(g,data.frame(intStart=seq(10,40,by=1),delta=fitValues[3]))
+subfit[,"age_low"]=NA
+subfit[,"age_high"]=NA
+
+subfit[,"Dlost"] = 100-100*exp(subfit[,"dlns_mean_int_vs_self"])
+
+print(subfit)
+
+subfit = subset(subfit,intStart%in%c(10,20,30))
+
+refPar=apply(mpar,2,median)
+
+#toy model
+#exp: assume dS/dt ~= -r*S over the time period, then we get S ~ exp(-r*dt*dpar)
+toy = data.frame(t=seq(0,60,by=1))
+dt=.5 #6 months chemo
+
+r=exp(toy[,"t"]*refPar[["b02"]]+refPar[["b01"]]+fitValues[1]) #exp model aging only
+#sapp = approxfun(x=pr[[1]][,"t"],y=pr[[1]][,"lns_mean"])
+#r=exp(toy[,"t"]*refPar[["b02"]]+refPar[["b01"]]+fitValues[1])+exp(fitPar[["logp"]])*plogis(sapp(toy[,"t"])-fitPar[["k"]]) #exp + feedback
+toy[,"s"] = exp( -dt*r ) #survival
+toy[,"d"] = 100-100*toy[,"s"] #death
+
+
+temp = subset(oktem, high < 1)
+lowDoseName=sprintf("%.0f%% dose",exp(closestDelta-fitValues[1])*100)
+plotdf = rbind(
+              data.frame(fit[,c("intStart","dlns_mean_int_vs_self","low","high")],label="Full model"),
+              data.frame(intStart=toy[,"t"],dlns_mean_int_vs_self=log(toy[,"s"]),low=NA,high=NA,label="Exp approx"),
+              data.frame(fit2[,c("intStart","dlns_mean_int_vs_self","low","high")],label=lowDoseName),
+              data.frame(intStart=temp[,"age"],temp[,c("dlns_mean_int_vs_self","low","high")],label="Oktem and Oktay")
+                    )
+  
+#fit[,"label"]="Model"
+subfit[,"label"]="Full model"
+cols = c(Model="blue",Approx="green4",Oktem="black",low="black")
+#names(cols)=c(fit[1,"label"],subfit[1,"label"])
+names(cols)=c("Full model","Exp approx","Oktem and Oktay",lowDoseName)
+
+plotdf[,"label"] = factor(plotdf[,"label"],names(cols))
+
+g = ggplot(subset(plotdf,!grepl("Oktem",label)),aes(x=intStart,y=100-100*exp(dlns_mean_int_vs_self),colour=label,fill=label))+
+  geom_hline(yintercept=100,col='grey',size=1)+
+  #geom_hline(yintercept=25,col='grey',size=.5)+geom_hline(yintercept=50,col='grey',size=.5)+geom_hline(yintercept=75,col='grey',size=.5)+
+  geom_line(size=2)+
+  geom_ribbon(aes(ymin=100-100*exp(low),ymax=100-100*exp(high)),col=NA,alpha=.2)+
+  geom_point(data=subfit)+
+  #geom_errorbar(data=subfit,aes(ymin=low,ymax=high),width=0)+
+  #geom_errorbarh(data=subfit,aes(xmin=age_low,xmax=age_high),height=0)+
+  #geom_text_repel(data=subfit,aes(label=sprintf("Age %.0f; %.1f%% lost\n(%.1f-%.1f%%)",intStart,100-100*exp(dlns_mean_int_vs_self),100-100*exp(low),100-100*exp(high))),show.legend=F,seed=123,nudge_x=7,nudge_y=-10,size=6)+
+  geom_text_repel(data=subfit,aes(label=sprintf("Age %.0f; %.1f%%",intStart,100-100*exp(dlns_mean_int_vs_self))),show.legend=F,seed=123,nudge_x=7,nudge_y=-10,size=6)+
+  scale_y_continuous(limits=c(0,110),breaks=seq(0,100,by=25),labels=sprintf("%s%%",seq(0,100,by=25)))+
+  #scale_y_log10(limits=c(20,100))+annotation_logticks(sides='l')+
+  scale_x_continuous(limits=c(0,40))+
+  scale_color_manual(values=cols)+
+  scale_fill_manual(values=cols)+
+  labs(x="Treatment Age",y="%D removed by chemo",shape="",color="",fill="")+
+  #guides(shape = guide_legend(ncol = 2,nrow=1))+
+  theme_classic(base_size=20*1.5)+
+  theme(legend.position=c(.25,.82),
+        legend.background=element_rect(fill=NA,colour=NA))
+
+
+addOktem=T
+if(addOktem)
+{
+  g=g+geom_pointrange(data=subset(oktem, high < 1),aes(x=age,y=100-100*exp(dlns_mean_int_vs_self),ymin=100-100*exp(low),ymax=100-100*exp(high)))
+}
+
+g
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/chemo_vs_age_kill_fraction2.pdf",outputDir),g,width=8,height=6)
+
+
+}
+```
+
+estimate best fit
+```{r}
+library(mgcv)
+g = gam(delta~te(eorp,intStart),data=subset(ml[[1]],intPar=="b01" & intStart <=40))
+#g = gam(eorp~te(delta,intStart),data=subset(ml[[1]],intPar=="b01" & intStart <=40),family=quasibinomial)
+
+print(mean(predict(g,data.frame(intStart=stats[,"age"],eorp=stats[,"eorp"]/100))))
+print(sd(predict(g,data.frame(intStart=stats[,"age"],eorp=stats[,"eorp"]/100))))
+
+#combined stats:
+g2 = gam(delta~te(poi,intStart),data=subset(ml[[1]],intPar=="b01" & intStart < 40))
+
+print("combined:")
+print(mean(c(predict(g,data.frame(intStart=stats[,"age"],eorp=stats[,"eorp"]/100)),predict(g2,data.frame(intStart=stats[,"age"],poi=stats[,"poi"]/100)))))
+print(sd(c(predict(g,data.frame(intStart=stats[,"age"],eorp=stats[,"eorp"]/100)),predict(g2,data.frame(intStart=stats[,"age"],poi=stats[,"poi"]/100)))))
+```
+
+
+
+to do: best fit
+```{r}
+refPar=apply(mpar,2,median,na.rm=T)
+temp=subset(ml[[1]],intPar=="b01" & intStart <=40)
+temp[,"scale"] = round(exp(temp[,"delta"]),1)
+temp[,"scalef"] = ordered(temp[,"scale"])
+#effective age:
+temp[,"dba"] = temp[,"delta"]/refPar["b02"] #a=exp(b*t) -> t = log(a)/b
+temp[,"dbaf"] = ordered(temp[,"dba"])
+temp[,"b01"] = exp(refPar[["b01"]]+temp[,"delta"]) #removal per S per year
+temp[,"b01f"] = ordered(round(temp[,"b01"],3))
+temp[,"b01n"] = as.numeric(round(temp[,"b01"],3))
+
+fit = subset(temp,round(delta,2)==round(fitValues[1],2))
+low = subset(temp,round(delta,2)==round(fitValues[2],2))
+high = subset(temp,round(delta,2)==round(fitValues[3],2))
+fit[,"low"]   = low[match(fit[,"intStart"],low[,"intStart"]),"eorp"]
+fit[,"high"] = high[match(fit[,"intStart"],high[,"intStart"]),"eorp"]
+
+temp[,"log10scale"] = log(100*temp[,"scale"],10)
+
+stats[,"Experiment2"] = gsub(">=","\u2265",stats[,"Experiment"],fixed=T)
+
+g = ggplot(temp,aes(x=intStart,y=eorp*100,colour=log10scale))+
+  geom_line(data=fit,col='black')+
+  geom_ribbon(data=fit,aes(ymin=low*100,ymax=high*100),col=NA,fill="black",alpha=.2)+
+  geom_point(data=stats,aes(x=age,y=eorp,ymin=eorplow,ymax=eorphigh,shape=Experiment2),col='black')+
+  geom_errorbar(data=stats,aes(x=age,y=eorp,ymin=eorplow,ymax=eorphigh),col='black',width=0)+
+  geom_errorbarh(data=stats,aes(x=age,xmin=age_low,xmax=age_high,y=eorp),col='black',height=0)+
+  geom_line(data=subset(temp,!(round(delta,2)%in%c(round(fitValues[1],2),round(fitValues[2],2),round(fitValues[3],2)))),aes(group=log10scale))+
+  scale_y_continuous(limits=c(0,110),breaks=seq(0,100,by=25),labels=sprintf("%s%%",seq(0,100,by=25)))+
+  scico::scale_color_scico(palette='roma')+ #,midpoint=1
+  labs(x="Treatment Age",y="Menopause before age \u2264 45",shape="",colour=bquote("Atresia fold increase"))+
+  #guides(shape = guide_legend(ncol = 2,nrow=1))+
+  theme_classic(base_size=20)+
+  theme(#legend.position=c(.4,.85),
+        #legend.box = "horizontal"
+    )
+
+library(cowplot)
+#gleg = ggplot(temp,aes(x=intStart,y=eorp*100,colour=b01n))+
+ # geom_point()+scico::scale_color_scico(palette='roma')+labs(colour="")+theme()
+gleg = ggdraw(get_legend(g))
+
+g
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/chemo_vs_age.pdf",outputDir),g+theme(legend.position="none"),width=8,height=6)
+
+  ggsave(sprintf("%s/results/figure_panels/chemo_vs_age_legend.pdf",outputDir),gleg,width=8,height=6)
+
+}
+
+
+refPar=apply(mpar,2,median,na.rm=T)
+temp=subset(ml[[1]],intPar=="b01" & intStart <=40)
+temp[,"scale"] = round(exp(temp[,"delta"]),1)
+temp[,"scalef"] = ordered(temp[,"scale"])
+#effective age:
+temp[,"dba"] = temp[,"delta"]/refPar["b02"] #a=exp(b*t) -> t = log(a)/b
+temp[,"dbaf"] = ordered(temp[,"dba"])
+temp[,"b01"] = exp(refPar[["b01"]]+temp[,"delta"]) #removal per S per year
+temp[,"b01f"] = ordered(round(temp[,"b01"],3))
+temp[,"b01n"] = as.numeric(round(temp[,"b01"],3))
+
+fit = subset(temp,round(delta,2)==round(fitValues[1],2))
+low = subset(temp,round(delta,2)==round(fitValues[2],2))
+high = subset(temp,round(delta,2)==round(fitValues[3],2))
+fit[,"low"]   = low[match(fit[,"intStart"],low[,"intStart"]),"poi"]
+fit[,"high"] = high[match(fit[,"intStart"],high[,"intStart"]),"poi"]
+
+temp[,"log10scale"] = log(100*temp[,"scale"],10)
+
+stats[,"Experiment2"] = gsub(">=","\u2265",stats[,"Experiment"],fixed=T)
+
+g2 = ggplot(subset(temp,intStart<40),aes(x=intStart,y=poi*100,colour=log10scale))+
+  geom_line(data=subset(fit,intStart<40),col='black')+
+  geom_ribbon(data=subset(fit,intStart<40),aes(ymin=low*100,ymax=high*100),col=NA,fill="black",alpha=.2)+
+  geom_point(data=stats,aes(x=age,y=poi,ymin=poilow,ymax=poihigh,shape=Experiment2),col='black')+
+  geom_errorbar(data=stats,aes(x=age,y=poi,ymin=poilow,ymax=poihigh),col='black',width=0)+
+  geom_errorbarh(data=stats,aes(x=age,xmin=age_low,xmax=age_high,y=poi),col='black',height=0)+
+  geom_line(data=subset(temp,intStart<40 & !(round(delta,2)%in%c(round(fitValues[1],2),round(fitValues[2],2),round(fitValues[3],2)))),aes(group=log10scale))+
+  scale_y_continuous(limits=c(0,110),breaks=seq(0,100,by=25),labels=sprintf("%s%%",seq(0,100,by=25)))+
+  scale_x_continuous(limits=c(0,40))+
+  scico::scale_color_scico(palette='roma')+ #,midpoint=1
+  labs(x="Treatment Age",y="Menopause before age \u2264 40",shape="",colour=bquote("Atresia fold increase"))+
+  #guides(shape = guide_legend(ncol = 2,nrow=1))+
+  theme_classic(base_size=20)+
+  theme(#legend.position=c(.4,.85),
+        #legend.box = "horizontal"
+    )
+
+library(cowplot)
+
+gleg = ggdraw(get_legend(g2))
+
+g2
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/chemo_vs_age_poi.pdf",outputDir),g2+theme(legend.position="none"),width=8,height=6)
+
+  ggsave(sprintf("%s/results/figure_panels/chemo_vs_age_poi_legend.pdf",outputDir),gleg,width=8,height=6)
+
+}
+```
+
+#s0 endowment sensitivity
+-I don't like this: I don't like including all uncertainties here since you end up with a mixture of model prediction and model uncertainty at the tails
+  -GOOD for endowment fraction, BAD for dose-response
+median value results
+```{r}
+scientific_times_ten_labels <- function(break_values) {
+  exponent_values <- floor(log10(break_values))
+  mantissa_values <- signif(break_values / 10^exponent_values, 2)
+  label_text <- ifelse(is.na(break_values), "''",
+                       ifelse(mantissa_values == 1,
+                              paste0("10^", exponent_values),
+                              paste0(mantissa_values, " %.% 10^", exponent_values))) #%.% #%*%
+  parse(text = label_text)
+}
+```
+
+```{r}
+nsamp=1000
+RAND=randtoolbox::sobol(n = nsamp+100, dim = 2, normal = TRUE, scrambling = 1, seed = 123)[-(1:100)]
+basisFunctions=gBasisFunctions
+
+p=apply(mpar,2,median)
+#what if I set feedback = 0? #answer: everything collapses, no rich-get-richer
+#p[1]=-10
+
+tmstats=c("lns_mean","tm","tmsd","t25","t50","t75","tmcv","tmicv","poi","eorp","earlym","normalm","latem")
+
+  tmstat=matrix(NA,nrow=nsamp,ncol=length(tmstats))
+  colnames(tmstat)=tmstats
+  lns0=unname(RAND*median(ms0[,2])+median(ms0[,1]))
+  ls=list()
+for (j in 1:nsamp)
+  {
+    
+    pred = Predict.di(par=p,
+                    basisFunctions = basisFunctions,
+                  lns0=lns0[j],lns0sd=0,
+                  times=seq(0,80,by=.5),
+                  hyperPar = gHyperPar,
+                  gridSize = 1,mc.cores = 16)
+
+    
+    tmstat[j,] = as.matrix(pred[["pop"]][1,colnames(tmstat)])
+    
+    ls[[j]]=pred[[1]]
+    ls[[j]][,"lns0"]=lns0[j]
+}
+ls=do.call(rbind,ls)
+
+  
+  obsData = data.frame(t50=51,t25=54,t75=47)
+  
+  
+  smoothing_grid <- data.frame(lns_mean = seq(min((tmstat[,"lns_mean"])), max((tmstat[,"lns_mean"])), length.out = 200))
+
+loess_fit_low  <- loess(t25  ~ lns_mean, data = data.frame(tmstat))
+loess_fit_high <- loess(t75 ~ lns_mean, data = data.frame(tmstat))
+loess_fit50 <- loess(t50 ~ lns_mean, data = data.frame(tmstat))
+
+smoothing_grid$low  <- predict(loess_fit_low,  newdata = smoothing_grid)
+smoothing_grid$high <- predict(loess_fit_high, newdata = smoothing_grid)
+smoothing_grid$t50 = predict(loess_fit50, newdata = smoothing_grid)
+smoothing_grid$label="Model"
+
+plotdf = list()
+plotdf[[1]] = data.frame(tmstat[,c("lns_mean","t50","t25","t75")],label="Model")
+plotdf[[2]] = data.frame(lns_mean=0,obsData[,c("t50","t25","t75")],label="NHANES")
+#plotdf[[3]] = data.frame(lns_mean=12.7,t50=51,t25=54,t75=47,label="NGF Distribution")
+plotdf = do.call(rbind,plotdf)
+
+cols = c("blue","black","purple4")
+names(cols)=c("Model","NHANES","Endowment")
+plotdf[,"label"] = factor(plotdf[,"label"],names(cols))
+
+g = ggplot(plotdf,aes(x=exp(lns_mean),y=t50,colour=label,fill=label))+
+  #geom_point(col='blue')+                  #for checking fit
+  #geom_pointrange(aes(ymin=t25,ymax=t75))+ #for checking fit
+  geom_line(data=smoothing_grid,size=1)+
+  geom_ribbon(data=smoothing_grid,aes(ymin=low,ymax=high),col=NA,alpha=.25)+
+  geom_hline(data=subset(plotdf,label=="NHANES"),aes(yintercept=t50,color=label),inherit.aes=F,lty=2)+
+  geom_rect(data=subset(plotdf,label=="NHANES"),aes(ymin=t75,ymax=t25,xmin=0,xmax=Inf,fill=label),alpha=.2,col=NA,inherit.aes=F)+
+  #scico::scale_colour_scico_d(palette='roma')+
+  #scico::scale_fill_scico_d(palette='roma')+
+  scale_color_manual(values=cols, limits = names(cols))+
+  scale_fill_manual(values=cols, limits = names(cols))+
+  scale_x_log10(breaks = as.vector(outer(c(1, 3, 5), 10^(3:7))),
+              labels = scientific_times_ten_labels) +
+  annotation_logticks(sides='b')+
+  labs(x="Initial ovarian endowment (NGF at age 0, /ovary)",y="Age of natural menopause",colour="",fill="")+
+  #guides(colour = guide_legend(override.aes = list(linetype  = c(1, 2, 1),linewidth = c(1, 0.5, 0.5))),fill   = guide_legend(override.aes = list(alpha = 0.25)))+
+  theme_classic(base_size=20)+
+  #theme_minimal(base_size=20)+
+  theme(legend.position=c(.2,.9))
+
+#add density
+addDensity=TRUE
+if(addDensity)
+{
+  sc = 7
+  shift = min(smoothing_grid[,"low"]) #33
+  ddata = data.frame(lns_mean=seq(min(tmstat[,"lns_mean"]),max(tmstat[,"lns_mean"]),length=1001),label="Endowment")
+ddata[,"t50"] = sc*dnorm(ddata[,"lns_mean"],median(ms0[,1]),median(ms0[,2]))/dnorm(median(ms0[,1]),median(ms0[,1]),median(ms0[,2]))+shift
+
+  #add iqr
+  iqr=qnorm(c(.25,.75),median(ms0[,1]),median(ms0[,2]))
+  ddata[,"ymin"]=shift
+  g = g + geom_ribbon(data=subset(ddata,lns_mean >= iqr[1] & ddata <= iqr[2]),aes(ymin=ymin,ymax=t50),alpha=.2,colour=NA)
+  
+  temp = data.frame(t=qnorm(c(.25,.75),median(ms0[,1]),median(ms0[,2])))
+  temp[,"ymin"] = shift
+  temp[,"density"] = sc*dnorm(temp[,"t"],median(ms0[,1]),median(ms0[,2]))/dnorm(median(ms0[,1]),median(ms0[,1]),median(ms0[,2]))+shift
+  temp[,"label"]="Endowment"
+  g = g + geom_segment(data=temp,aes(x=exp(t),y=ymin,yend=density),col='purple4')
+  
+  
+  #add density
+  g = g+geom_polygon(data=ddata,alpha=.2,color=NA)+geom_line(data=ddata,col="purple4")
+
+}
+
+
+g
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/intial_endowment_anm.png",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/intial_endowment_anm.pdf",outputDir),g,width=8,height=6)
+}
+
+#lns plot / rich get richer
+lns0_mean = mean(ls$lns0, na.rm = TRUE)
+lns0_sd   = sd(ls$lns0, na.rm = TRUE)
+
+sd_breaks = seq(-2.75, 2.5, by = 0.5)           #make sure we have a 0
+
+value_breaks = lns0_mean + sd_breaks * lns0_sd
+
+#sd_bin_labels = sprintf("%+.1f to %+.1f SD",head(sd_breaks, -1), tail(sd_breaks, -1))
+center=sd_breaks[-1]/2+sd_breaks[-length(sd_breaks)]/2
+sd_bin_labels=sprintf("%+.1f STD",center)
+sd_bin_labels[abs(center) < .001] = "Mean"
+#if(min(abs(center))>.001) stop("sd_breaks should include 0 interval (mean)")
+
+ls$lns0q = cut(ls$lns0, breaks = value_breaks,
+               labels = sd_bin_labels, include.lowest = TRUE)
+
+
+g = ggplot(subset(ls,!is.na(lns0q) & t <= 60), aes(x = t, y = 100*exp(lns_mean - lns0), colour = lns0q)) +
+  stat_summary(geom = 'line',fun=median) +
+  stat_summary(data=subset(ls,!is.na(lns0q) & lns0q=="Mean" & t <= 60),geom = "line",fun=median,lwd=2)+
+  stat_summary(data=subset(ls,!is.na(lns0q) & lns0q=="Mean" & t <= 60),geom = "line",fun=median,col='black',lty=2)+
+  scico::scale_color_scico_d(palette = 'roma') +
+  labs(x="Age",y="NGF Remaining (%)",colour="Endowment")+
+  theme_classic(base_size = 20) +
+  theme(legend.position = c(.7, .7),
+        legend.title=element_text(size=16),
+        legend.text=element_text(size=15))
+g
+
+save=T
+if(save)
+{
+  ggsave(sprintf("%s/results/figure_panels/endowment_rich_get_richer.png",outputDir),g,width=8,height=6)
+  ggsave(sprintf("%s/results/figure_panels/endowment_rich_get_richer.pdf",outputDir),g,width=8,height=6)
+}
+
+temp = ls[!duplicated(round(ls[,"lns0"],3)),]
+plotdf= rbind(
+  data.frame(lns0=temp[,"lns0"],y=temp[,"poi"],label="POI (< 40)"),
+  data.frame(lns0=temp[,"lns0"],y=temp[,"earlym"],label="Early (40-45)"),
+  data.frame(lns0=temp[,"lns0"],y=temp[,"normalm"],label="Typical (45-55)"),
+  data.frame(lns0=temp[,"lns0"],y=temp[,"latem"],label="Late (> 55)")
+)
+ 
+plotdf[,"label"] = factor(plotdf[,"label"],unique(plotdf[,"label"]))
+
+g = ggplot(plotdf, aes(x = exp(lns0),y=100*y,colour=label)) +
+  geom_vline(xintercept=exp(mean(lns0)),colour="grey",size=1)+
+  geom_line(size=2)+
+  #geom_point(data=subset(plotdf,))+
+  scico::scale_color_scico_d(palette='roma')+
+  theme_classic(base_size=20)+
+  scale_y_continuous(limits=c(0,100))+
+  scale_x_log10(breaks = as.vector(outer(c(1, 3, 5), 10^(3:7))),
+              labels = scientific_times_ten_labels) +
+  annotation_logticks(sides='b')+
+  labs(x="Initial ovarian endowment (NGF at age 0, /ovary)",y="Prevalence (%)",colour="Menopause Age")+
+  theme(plot.background = element_rect(fill = "white", color = NA),
+        legend.position=c(.8,.5)
+        )
+
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/endowment_prevalence.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/endowment_prevalence.pdf",outputDir),g,width=8,height=6)
+
+}
+```
+
+
+#s0 endowment sensitivity + amh agonist
+
+```{r}
+nsamp=1000
+damh=10 #fold change
+RAND=randtoolbox::sobol(n = nsamp+100, dim = 2, normal = TRUE, scrambling = 1, seed = 123)[-(1:100)]
+basisFunctions=gBasisFunctions
+
+p=apply(mpar,2,median)
+#what if I set feedback = 0? #answer: everything collapses, no rich-get-richer
+#p[1]=-10
+
+tmstats=c("lns_mean","tm","tmsd","t25","t50","t75","tmcv","tmicv","poi","eorp","earlym","normalm","latem")
+
+  tmstat=matrix(NA,nrow=nsamp,ncol=length(tmstats))
+  colnames(tmstat)=tmstats
+  lns0=unname(RAND*median(ms0[,2])+median(ms0[,1]))
+  ls=list()
+  ls2=list()
+  cols = c("lns_mean","lns0","lns_cond","lns_sd","t50","tm","tmsd","poi","eorp","earlym","normalm","latem")
+for (j in 1:nsamp)
+{
+    
+    prtemp = Predict.di(par=p,
+                    basisFunctions = basisFunctions,
+                  lns0=lns0[j],lns0sd=0,
+                  times=seq(0,80,by=.5),
+                  hyperPar = gHyperPar,
+                  gridSize = 1,mc.cores = 16)
+    prtemp[[1]][,"dlnamh"]=0
+  
+    dpar = rep(0,10)
+    dpar[8]=log(damh)
+    prtemp2 = Predict.di(par=p,
+                    basisFunctions = basisFunctions,
+                  lns0=lns0[j],lns0sd=0,
+                  intStart=20,intPar=dpar,
+                  times=seq(0,80,by=.5),
+                  hyperPar = gHyperPar,
+                  gridSize = 1,mc.cores = 16)  
+    prtemp2[[1]][,"dlnamh"]=dpar[8]
+    
+    ls[[j]]=prtemp[[1]]
+    ls[[j]][,"lns0"]=lns0[j]
+    ls2[[j]]=prtemp2[[1]]
+    ls2[[j]][,"lns0"]=lns0[j]
+    ls2[[j]][,sprintf("%snoamh",cols)]=ls[[j]][,cols]
+}
+ls=do.call(rbind,ls)
+ls2=do.call(rbind,ls2)
+
+
+#odds ratio
+temp = ls[!duplicated(round(ls[,"lns0"],3)),]
+temp2 = ls2[!duplicated(round(ls2[,"lns0"],3)),]
+plotdf= rbind(
+  data.frame(lns0=temp2[,"lns0"],y=temp2[,"poi"],yr=temp[,"poi"],label="POI (< 40)"),
+  data.frame(lns0=temp2[,"lns0"],y=temp2[,"earlym"],yr=temp[,"earlym"],label="Early (40-45)"),
+  data.frame(lns0=temp2[,"lns0"],y=temp2[,"normalm"],yr=temp[,"normalm"],label="Typical (45-55)"),
+  data.frame(lns0=temp2[,"lns0"],y=temp2[,"latem"],yr=temp[,"latem"],label="Late (> 55)")
+)
+
+plotdf[,"label"] = factor(plotdf[,"label"],unique(plotdf[,"label"]))
+g=ggplot(plotdf,aes(x=exp(lns0),y=y/(1-y)*(1-yr)/yr,colour=label)) +
+  #geom_vline(xintercept=exp(mean(lns0)),colour="grey",size=1)+
+  geom_vline(xintercept=exp(median(ms0[,1])),colour="grey",size=1)+
+  geom_line(size=2)+
+  scico::scale_color_scico_d(palette='roma')+
+  theme_classic(base_size=gBaseSize)+
+  #scale_y_continuous(limits=c(0,1))+
+  scale_y_log10()+
+  scale_x_log10(breaks = as.vector(outer(c(1, 3, 5), 10^(3:7))),
+              labels = scientific_times_ten_labels) +
+  annotation_logticks(sides='bl')+
+  labs(x="Initial ovarian endowment (NGF at age 0, /ovary)",y="Odds ratio for 10-fold AMH increase",colour="Menopause Age")+
+  theme(plot.background = element_rect(fill = "white", color = NA),
+        legend.position=c(.8,.5)
+        )
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/endowment_or_damh.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/endowment_or_damh.pdf",outputDir),g,width=8,height=6)
+}
+
+
+#### prevelences
+
+temp = ls[!duplicated(round(ls[,"lns0"],3)),]
+plotdf= rbind(
+  data.frame(lns0=temp[,"lns0"],y=temp[,"poi"],label="POI (< 40)",damh=0),
+  data.frame(lns0=temp[,"lns0"],y=temp[,"earlym"],label="Early (40-45)",damh=0),
+  data.frame(lns0=temp[,"lns0"],y=temp[,"normalm"],label="Typical (45-55)",damh=0),
+  data.frame(lns0=temp[,"lns0"],y=temp[,"latem"],label="Late (> 55)",damh=0)
+)
+
+temp2 = ls2[!duplicated(round(ls2[,"lns0"],3)),]
+plotdf2= rbind(
+  data.frame(lns0=temp2[,"lns0"],y=temp2[,"poi"],label="POI (< 40)",damh=damh),
+  data.frame(lns0=temp2[,"lns0"],y=temp2[,"earlym"],label="Early (40-45)",damh=damh),
+  data.frame(lns0=temp2[,"lns0"],y=temp2[,"normalm"],label="Typical (45-55)",damh=damh),
+  data.frame(lns0=temp2[,"lns0"],y=temp2[,"latem"],label="Late (> 55)",damh=damh)
+)
+
+ 
+plotdf = rbind(plotdf,plotdf2)
+
+plotdf[,"label"] = factor(plotdf[,"label"],unique(plotdf[,"label"]))
+
+
+g = ggplot(subset(plotdf,label=="POI (< 40)"), aes(x = exp(lns0),y=100*y,colour=factor(damh))) +
+  #geom_vline(xintercept=exp(mean(lns0)),colour="grey",size=1)+
+  geom_vline(xintercept=exp(median(ms0[,1])),colour="grey",size=1)+
+  geom_line(size=2)+
+  #geom_point(data=subset(plotdf,))+
+  scico::scale_color_scico_d(palette='roma')+
+  theme_classic(base_size=gBaseSize)+
+  scale_y_continuous(limits=c(0,NA))+
+  scale_x_log10(breaks = as.vector(outer(c(1, 3, 5), 10^(3:7))),
+              labels = scientific_times_ten_labels) +
+  annotation_logticks(sides='b')+
+  labs(x="Initial ovarian endowment (NGF at age 0, /ovary)",y="Prevalence (%)",colour=bquote(Delta*"AMH fold change"))+
+  theme(plot.background = element_rect(fill = "white", color = NA),
+        legend.position=c(.8,.5)
+        )
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/endowment_poi_damh.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/endowment_poi_damh.pdf",outputDir),g,width=8,height=6)
+}
+
+
+g = ggplot(plotdf, aes(x = exp(lns0),y=100*y,colour=label,linetype=factor(damh))) +
+  #geom_vline(xintercept=exp(mean(lns0)),colour="grey",size=1)+
+  geom_vline(xintercept=exp(median(ms0[,1])),colour="grey",size=1)+
+  geom_line(size=2)+
+  #geom_point(data=subset(plotdf,))+
+  scico::scale_color_scico_d(palette='roma')+
+  theme_classic(base_size=gBaseSize)+
+  scale_y_continuous(limits=c(0,100))+
+  scale_x_log10(breaks = as.vector(outer(c(1, 3, 5), 10^(3:7))),
+              labels = scientific_times_ten_labels) +
+  annotation_logticks(sides='b')+
+  labs(x="Initial ovarian endowment (NGF at age 0, /ovary)",y="Prevalence (%)",colour="Menopause Age")+
+  theme(plot.background = element_rect(fill = "white", color = NA),
+        legend.position=c(.8,.5)
+        )
+
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/endowment_prevalence_damh.png",outputDir),g,width=8,height=6)
+
+}
+```
+
+full uncertainty results
+```{r}
+nsamp=1000 #number of times you'll sample s0 within each bootstrap
+library(randtoolbox)
+#p0 = apply(mpar,2,median,na.rm=T)
+#lns0sd=median(ms0[,2])
+#lns0Grid = median(ms0[,1])+seq(-2,2,length=11)*lns0sd
+#quasi-random sampling for s0 (better coverage)
+RAND=randtoolbox::sobol(n = nsamp+100, dim = 2, normal = TRUE, scrambling = 1, seed = 123)[-(1:100)]
+basisFunctions=gBasisFunctions
+
+ds = .5
+lns0Cuts=seq(-2-ds/2,2+ds/2,by=ds  )+median(ms0[,1],na.rm=T)
+
+load=T
+save=T
+file=sprintf("%s/results/di_model_tuning_lns0_%s.rds",outputDir,model)
+
+
+
+Nsamp = 1e3 #number of tm you'll sample within each bootstrap
+if(file.exists(file)&load)
+{
+  temp = readRDS(file)
+  df = temp[["df"]]
+  lpop=temp[["lpop"]]
+  rm(temp)
+} else
+{
+  
+df = data.frame(boot=1:nrow(ms0))
+lpop=list()
+lnode=list()
+tmstat=list()
+tmstats=c("lns_mean","tm","tmsd","t25","t50","t75","tmcv","tmicv","poi","eorp","earlym","normalm","latem")
+
+for (i in 1:nrow(ms0))
+{
+  p = mpar[i,]
+
+
+
+  lpoptune=list()
+  lnodetune=list()
+  ltm = list() #menopause times
+  conditional_outcomes = matrix(NA,nrow=nsamp,ncol=Nsamp)
+  tmstatsub=matrix(NA,nrow=nsamp,ncol=length(tmstats))
+  colnames(tmstatsub)=tmstats
+  for (j in 1:nsamp)
+  {
+    lns0=unname(RAND[j]*ms0[i,2]+ms0[i,1])
+    pred = Predict.di(par=p,
+                    basisFunctions = basisFunctions,
+                  lns0=lns0,lns0sd=0,
+                  times=seq(0,80,by=.5),
+                  hyperPar = gHyperPar,
+                  gridSize = 1,mc.cores = 16)
+
+    lpoptune[[j]] = pred[["pop"]]
+    lpoptune[[j]][,"lns0"] =lns0
+    
+    lnodetune[[j]] = pred[["byNode"]]
+    lnodetune[[j]][,"lns0"] =lns0
+  
+    #derivative
+    h = locpoly(x=lnodetune[[j]][,"t"],y=-lnodetune[[j]][,"surv"],bandwidth = 1.5,drv=1)
+    app=approxfun(x=h[["x"]],y=h[["y"]])
+    lnodetune[[j]][,"h"] = app(lnodetune[[j]][,"t"])
+    
+    #menopause times
+    maxt=max(pred[[2]][,"t"],na.rm=T)
+    app = approxfun(x=pred[[2]][,"surv"],y=pred[[2]][,"t"],yleft=NA,yright=maxt)
+    tm = app(runif(Nsamp))
+    conditional_outcomes[j,] = tm
+    ltm[[j]]=data.frame(lns0=lns0,tm=tm,status=1*(tm < maxt-1e-10))
+    
+    tmstatsub[j,] = as.matrix(pred[["pop"]][1,colnames(tmstatsub)])
+  }
+  ltm=do.call(rbind,ltm)
+  
+  tmstat[[i]] = aggregate(tmstatsub,by=list(lns0cut=cut(tmstatsub[,"lns_mean"],lns0Cuts)),mean,drop=F,na.rm=T)
+  
+  lpop[[i]]=do.call(rbind,lpoptune)
+  lnode[[i]]=do.call(rbind,lnodetune)
+
+  
+  Ndrops = sum(is.na(ltm[,"status"]))
+  if(Ndrops > 0)
+  {
+    warning(sprintf("%.0f/%.0f drops",Ndrops,nrow(ltm)))
+    print(sprintf("%.0f/%.0f drops",Ndrops,nrow(ltm)))
+  }
+
+  Ncensor=sum(ltm[,"status"] < .5,na.rm=T)
+  if(Ncensor > 0)
+  {
+    warning(sprintf("%.0f/%.0f censors",Ncensor,nrow(ltm)))
+    print(sprintf("%.0f/%.0f censors",Ncensor,nrow(ltm)))
+    #just drop them if not many
+    ltm=subset(ltm,status==1)
+  }
+
+
+  #variance:
+  #library(lme4)
+
+  #ltm[,"lns0Gridf"]=factor(round(ltm[,"lns0Grid"],2))
+  #null_model_fit <- lmer(tm ~ 1 + (1 | lns0Gridf), data = subset(ltm,status==1 & !is.na(status)), REML = TRUE)
+
+  #variance_components <- as.data.frame(VarCorr(null_model_fit))
+  #between_subject_variance <- variance_components$vcov[variance_components$grp == "lns0"]
+  #within_subject_variance  <- variance_components$vcov[variance_components$grp == "Residual"]
+
+  #intraclass_correlation <- between_subject_variance / (between_subject_variance + within_subject_variance)
+
+  #df[i,"s0var"]    = variance_components$vcov[variance_components$grp == "lns0"]
+  #df[i,"resvar"]   = variance_components$vcov[variance_components$grp == "Residual"]
+
+
+  #an = anova(lm(tm~lns0,subset(ltm,status==1 & !is.na(status))))
+  #df[i,"s0var"]    = an[1,"Sum Sq"]
+  #df[i,"resvar"]   = an[2,"Sum Sq"]
+  
+  #claude code #looks same as anova
+  conditional_means     <- rowMeans(conditional_outcomes)
+  conditional_variances <- apply(conditional_outcomes, 1, var)
+  within_variance  <- mean(conditional_variances)                   # E[Var(Y | endowment)] = "Other effects"
+  between_variance <- var(conditional_means) - within_variance / ncol(conditional_outcomes)  # Var(E[Y | endowment]), bias-corrected
+  endowment_share  <- between_variance / (between_variance + within_variance)
+  df[i,"s0var"]    = between_variance
+  df[i,"resvar"]   = within_variance
+  
+  df[i,"lns0var"]  = log(df[i,"s0var"])
+  df[i,"lnresvar"] = log(df[i,"resvar"])
+  df[i,"prlns0var"]  = qlogis(df[i,"s0var"]/(df[i,"s0var"]+df[i,"resvar"]))
+  df[i,"prlnresvar"] = qlogis(df[i,"resvar"]/(df[i,"s0var"]+df[i,"resvar"]))
+  
+}
+  if(save)
+  {
+    saveRDS(list(df=df,lpop=lpop,lnode=lnode,tmstat=tmstat,RAND=RAND),file)
+  }
+}
+
+
+
+
+
+save=T
+if(save)
+{
+temp=ListMeanSD(lpop)
+temp[[1]]= data.frame(temp[[1]])
+temp[[1]][,sprintf("%sse",colnames(temp[[2]]))]=temp[[2]]
+temp=temp[[1]]
+  
+  g=list()
+
+
+
+#pie chart
+nerr=1.96
+cols =c("blue","black")
+names(cols)=c("Endowment", "Other effects")
+pie_chart_data <- data.frame(
+  component = names(cols),
+  variance = exp(apply(df[,c("lns0var","lnresvar")],2,median,na.rm=T)),
+  vlow=exp(apply(df[,c("lns0var","lnresvar")],2,median,na.rm=T)-nerr*apply(df[,c("lns0var","lnresvar")],2,mad,na.rm=T)),
+  vhigh=exp(apply(df[,c("lns0var","lnresvar")],2,median,na.rm=T)+nerr*apply(df[,c("lns0var","lnresvar")],2,mad,na.rm=T)),
+  proportion_of_total = plogis(apply(df[,c("prlns0var","prlnresvar")],2,median,na.rm=T)),
+  proportion_of_totallow=plogis(apply(df[,c("prlns0var","prlnresvar")],2,median,na.rm=T)-nerr*apply(df[,c("prlns0var","prlnresvar")],2,mad,na.rm=T)),
+  proportion_of_totalhigh=plogis(apply(df[,c("prlns0var","prlnresvar")],2,median,na.rm=T)+nerr*apply(df[,c("prlns0var","prlnresvar")],2,mad,na.rm=T))
+)
+#pie_chart_data$proportion_of_totallow <- pie_chart_data$vlow / sum(pie_chart_data$variance)
+#pie_chart_data$proportion_of_totalhigh <- pie_chart_data$vhigh / sum(pie_chart_data$variance)
+#pie_chart_data$proportion_of_total <- pie_chart_data$variance / sum(pie_chart_data$variance)
+
+g = ggplot(pie_chart_data, aes(x = "", y = proportion_of_total, fill = component)) +
+  geom_col(width = 1, color = "white",alpha=.4) +
+  coord_polar(theta = "y") +
+  geom_text(aes(label = sprintf("%s\n (%s; %s-%s)",names(cols),scales::percent(proportion_of_total, accuracy = 1),scales::percent(proportion_of_totallow, accuracy = 1),scales::percent(proportion_of_totalhigh, accuracy = 1))),
+            position = position_stack(vjust = 0.5)) +
+  scale_fill_manual(values=cols)+
+  labs(fill = NULL,title="") +
+    scale_x_discrete(expand = c(0, 0)) +   # removes the padding around the single bar
+  scale_y_continuous(expand = c(0, 0)) +
+  theme_void(base_size=20)+
+  theme(plot.background = element_rect(fill = "white", color = NA),
+        legend.position="none",
+        plot.margin = margin(0, 0, 0, 0)
+        )
+
+#save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/endowment_piechart.png",outputDir),g,width=8,height=8)
+    ggsave(sprintf("%s/results/figure_panels/endowment_piechart.pdf",outputDir),g,width=8,height=8)
+}
+
+
+
+}
+
+```
+
+#AMH agonist - maybe redo this with InterventionSearch.di
+endowment scan with amh agonist
+```{r}
+damh=10^seq(-3,3,length=21) #fold change
+lns0 = seq(-4,1.5,length=51)+glns0 #natural variation ~+/-1.5, chemo ~ -2
+Nsamp=1e3
+
+p=apply(mpar,2,median)
+#what if I set feedback = 0? #answer: everything collapses, no rich-get-richer
+#p[1]=-10
+
+  ls=list()
+  ls2=list()
+  cols = c("lns_mean","lns_cond","lns_sd","t50","tm","tmsd","poi","eorp","earlym","normalm","latem")
+  ind=1
+for (i in 1:length(damh))
+{
+  for (j in 1:length(lns0))
+  {
+    
+    dpar = rep(0,10)
+    set.seed(123)
+    prtemp = Predict.di(par=p,
+                    basisFunctions = gBasisFunctions,
+                  lns0=lns0[j],lns0sd=0,
+                  intStart=20,intPar=dpar,
+                  times=seq(0,150,by=.5),
+                  Nsamp=Nsamp,
+                  hyperPar = gHyperPar,
+                  gridSize = 1,mc.cores = 1)
+    prtemp[[1]][,"dlnamh"]=0
+  
+    dpar = rep(0,10)
+    dpar[8]=log(damh[i])
+    set.seed(123)
+    prtemp2 = Predict.di(par=p,
+                    basisFunctions = gBasisFunctions,
+                  lns0=lns0[j],lns0sd=0,
+                  intStart=20,intPar=dpar,
+                  times=seq(0,150,by=.5),
+                  Nsamp=Nsamp,
+                  hyperPar = gHyperPar,
+                  gridSize = 1,mc.cores = 1)  
+    prtemp2[[1]][,"dlnamh"]=dpar[8]
+    
+
+    ls[[ind]]=prtemp2[[1]]
+    ls[[ind]][,"lns0"]=lns0[j]
+    ls[[ind]][,sprintf("%sref",cols)]=prtemp[[1]][,cols]
+    
+    
+    dpar = rep(0,10)
+    dpar[8]=log(damh[i])
+    set.seed(123)
+    prtemp2 = Predict.di(par=p,
+                    basisFunctions = gBasisFunctions,
+                  lns0=lns0[j],lns0sd=0,
+                  intStart=20,intPar=dpar,intStop=40,
+                  times=seq(0,150,by=.5),
+                  Nsamp=Nsamp,
+                  hyperPar = gHyperPar,
+                  gridSize = 1,mc.cores = 1)  
+    prtemp2[[1]][,"dlnamh"]=dpar[8]
+    
+
+    ls2[[ind]]=prtemp2[[1]]
+    ls2[[ind]][,"lns0"]=lns0[j]
+    ls2[[ind]][,sprintf("%sref",cols)]=prtemp[[1]][,cols]
+    
+    ind=ind+1
+  }
+}
+ls=do.call(rbind,ls)
+ls2=do.call(rbind,ls2)
+
+print("example persons:")
+ls[,"diff"] = ls[,"tm"]-ls[,"tmref"]
+temp = ls[(abs(ls[,"tmref"]-40)) < 2 & ls[,"dlnamh"] > 0,c("lns0","dlnamh","tm","tmref","diff")]
+print(temp[!(duplicated(temp[,"lns0"]) & duplicated(temp[,"dlnamh"])),])
+
+ls[,"diff"] = ls[,"tm"]-ls[,"tmref"]
+temp = ls[(abs(ls[,"tmref"]-58)) < 2 & ls[,"dlnamh"] > 0,c("lns0","dlnamh","tm","tmref","diff")]
+print(temp[!(duplicated(temp[,"lns0"]) & duplicated(temp[,"dlnamh"])),])
+
+#years gained
+ls[,"log10fold"] = log(exp(ls[,"dlnamh"]),10)
+#t50ref is deterministic
+#tm is not
+xlim=c(20,60)
+ylim=c(-5,ceiling(max(ls[,"tm"]-ls[,"tmref"])))
+#g=ggplot(ls,aes(x=t50ref,y=t50-t50ref,colour=log10fold))+
+g=ggplot(subset(ls,log10fold>-1e-3),aes(x=tmref,y=tm-tmref,colour=log10fold))+
+  geom_vline(xintercept=40,col='grey')+
+  #geom_smooth(col='blue')+
+  #geom_rect(data=data.frame(xmin=20,xmax=40,ymin=-Inf,ymax=Inf),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #vertical band
+  geom_line(aes(group=log10fold))+
+    scico::scale_color_scico(palette = 'roma') +
+  #scale_y_continuous(limits=ylim)+
+  #scale_x_continuous(limits=xlim)+
+  labs(x="Age of natural menopause without treatment (years)",y=bquote(Delta*"t, delay of menopause (years)"),colour="AMH fold change")+
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.5,.8))
+
+panel_ranges <- ggplot_build(g)$layout$panel_params[[1]]
+y_axis_lower <- panel_ranges$y.range[1]
+
+boundary_region <- data.frame(x = xlim+c(-5,5))
+boundary_region <- data.frame(x = seq(xlim[1],xlim[2],length=101))
+boundary_region$ymax <- 40 - boundary_region$x
+
+g=g + geom_ribbon(data = boundary_region,aes(x = x, ymin = -Inf, ymax = ymax),inherit.aes = FALSE,fill = "black", alpha = 0.2)
+g=g + geom_line(data = boundary_region,aes(x = x, y = ymax),inherit.aes = FALSE,fill = "black",alpha=.5)
+
+g = g +   coord_cartesian(xlim = xlim, ylim = ylim,expand=F)
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/years_gained_damh.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/years_gained_damh.pdf",outputDir),g,width=8,height=6)
+}
+
+g=ggplot(subset(ls,log10fold>-1e-3),aes(x=tmref,y=tm,colour=log10fold))+
+  #geom_smooth(col='blue')+
+  geom_rect(data=data.frame(xmin=20,xmax=40,ymin=-Inf,ymax=Inf),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #vertical band
+  geom_rect(data=data.frame(xmin=-Inf,xmax=Inf,ymin=20,ymax=40),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #horizontal band
+  geom_line(aes(group=log10fold))+
+    scico::scale_color_scico(palette = 'roma') +
+  scale_y_continuous(limits=c(20,60))+
+  scale_x_continuous(limits=c(20,60))+
+  labs(x="Age of natural menopause without treatment (years)",y="Age of menopause with treatment (years)",colour="AMH fold change")+
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.2,.8))
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/tvst_damh.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/tvst_damh.pdf",outputDir),g,width=8,height=6)
+}
+
+
+
+#years gained
+ls2[,"log10fold"] = log(exp(ls2[,"dlnamh"]),10)
+#t50ref is deterministic
+#tm is not
+xlim=c(20,60)
+ylim=c(-5,ceiling(max(ls2[,"tm"]-ls2[,"tmref"])))
+g=ggplot(subset(ls2,log10fold>-1e-3),aes(x=tmref,y=tm-tmref,colour=log10fold))+
+  geom_vline(xintercept=40,col='grey')+
+  #geom_smooth(col='blue')+
+  #geom_rect(data=data.frame(xmin=20,xmax=40,ymin=-Inf,ymax=Inf),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #vertical band
+  geom_line(aes(group=log10fold))+
+    scico::scale_color_scico(palette = 'roma') +
+  #scale_y_continuous(limits=ylim)+
+  #scale_x_continuous(limits=xlim)+
+  labs(x="Age of natural menopause without treatment (years)",y=bquote(Delta*"t, delay of menopause (years)"),colour="AMH fold change")+
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.5,.8))
+
+panel_ranges <- ggplot_build(g)$layout$panel_params[[1]]
+y_axis_lower <- panel_ranges$y.range[1]
+
+boundary_region <- data.frame(x = xlim+c(-5,5))
+boundary_region <- data.frame(x = seq(xlim[1],xlim[2],length=101))
+boundary_region$ymax <- 40 - boundary_region$x
+
+g=g + geom_ribbon(data = boundary_region,aes(x = x, ymin = -Inf, ymax = ymax),inherit.aes = FALSE,fill = "black", alpha = 0.2)
+g=g + geom_line(data = boundary_region,aes(x = x, y = ymax),inherit.aes = FALSE,fill = "black",alpha=.5)
+
+g = g +   coord_cartesian(xlim = xlim, ylim = ylim,expand=F)
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/years_gained_damh_pulse_treatment.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/years_gained_damh_pulse_treatment.pdf",outputDir),g,width=8,height=6)
+}
+```
+
+using intervention search
+```{r}
+load=T
+save=T
+file=sprintf("%s/results/amh_treatment_search.csv",outputDir)
+if(file.exists(file) & load)
+{
+  amhpr = readRDS(file)
+} else
+{
+  Nsamp=1e5
+  library(randtoolbox)
+  #RAND=runif(Nsamp,0,1)
+  RAND=sobol(Nsamp+100, dim = 1)[-(1:100)]
+  
+  earlyStop=35
+  intInfo= data.frame(expand.grid(start=20,
+                    stop=c(earlyStop,1e4),
+                    npar=2,
+                    par01="lns0",
+                    delta01=seq(-4.5,1.5,length=51), #51
+                    isB01=F,
+                    par02="damh",
+                    delta02=log(10^seq(-3,3,length=21)),  #21
+                    isB02=F,
+                    par03="",
+                    delta03=0,
+                    isB03=F)
+                    )
+
+  refInfo = data.frame(start=0,stop=1e4,npar=1,par01="lns0",delta01=intInfo[,"delta01"],isB01=F)
+  for (i in 2:3)
+  {
+    refInfo[,sprintf("par%02d",i)]=NA
+    refInfo[,sprintf("delta%02d",i)]=NA
+    refInfo[,sprintf("isB%02d",i)]=F
+  }
+  
+  amhpr = InterventionSearch.di(refPar=apply(mpar,2,median),
+                           basisFunctions = gBasisFunctions,
+                           lns0=glns0,
+                           lns0sd=0,
+                           hyperPar=gHyperPar,
+                              times=sort(c(earlyStop+.01,seq(0,150,by=.5))),
+                              n=length(RAND), #number of draws to take for menopause timing
+                              intInfo=intInfo,
+                           refInfo=refInfo,
+                           gridSize=1,
+                           mc.cores=1,
+                           RAND=RAND
+                           )
+  
+  #I only care about 1 sample per index
+  amhpr = amhpr[[1]][!duplicated(amhpr[[1]][,"index"]),]
+  
+  if(save) saveRDS(amhpr,file)
+}
+
+amhpr[,"lns0"] = glns0+amhpr[,"delta01"]
+amhpr[,"log10fold"] = log(exp(amhpr[,"delta02"]),10)
+amhpr[,"dlnamh"]    = amhpr[,"delta02"]
+
+g=ggplot(subset(amhpr,log10fold>-1e-3 & intStop > 1e2),aes(x=tm,y=dtave,colour=log10fold))+
+  geom_vline(xintercept=40,col='grey')+
+  #geom_smooth(col='blue')+
+  #geom_rect(data=data.frame(xmin=20,xmax=40,ymin=-Inf,ymax=Inf),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #vertical band
+  geom_line(aes(group=log10fold))+
+    scico::scale_color_scico(palette = 'roma') +
+  #scale_y_continuous(limits=ylim)+
+  #scale_x_continuous(limits=xlim)+
+  labs(x="Age of natural menopause without treatment (years)",y=bquote(Delta*"t, delay of menopause (years)"),colour="AMH fold change")+
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.5,.8))
+
+g
+
+g=ggplot(subset(amhpr,log10fold>-1e-3 & intStop == 40),aes(x=tm,y=dtave,colour=log10fold))+
+  geom_vline(xintercept=40,col='grey')+
+  #geom_smooth(col='blue')+
+  #geom_rect(data=data.frame(xmin=20,xmax=40,ymin=-Inf,ymax=Inf),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #vertical band
+  geom_line(aes(group=log10fold))+
+    scico::scale_color_scico(palette = 'roma') +
+  #scale_y_continuous(limits=ylim)+
+  #scale_x_continuous(limits=xlim)+
+  labs(x="Age of natural menopause without treatment (years)",y=bquote(Delta*"t, delay of menopause (years)"),colour="AMH fold change")+
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.5,.8))
+
+g
+
+
+ls = subset(amhpr,intStop>1e2)
+ls2 = subset(amhpr,intStop==35)
+
+print("example persons:")
+ls[,"diff"] = ls[,"dtave"]
+temp = ls[(abs(ls[,"tmref"]-40)) < 2 & ls[,"dlnamh"] > 0,c("lns0","dlnamh","tm","tmref","diff")]
+print(temp[!(duplicated(temp[,"lns0"]) & duplicated(temp[,"dlnamh"])),])
+
+temp = ls[(abs(ls[,"tmref"]-58)) < 2 & ls[,"dlnamh"] > 0,c("lns0","dlnamh","tm","tmref","diff")]
+print(temp[!(duplicated(temp[,"lns0"]) & duplicated(temp[,"dlnamh"])),])
+
+#years gained
+ls[,"log10fold"] = log(exp(ls[,"dlnamh"]),10)
+#t50ref is deterministic
+#tm is not
+xlim=c(20,60)
+ylim=c(-5,ceiling(max(ls[,"tm"]-ls[,"tmref"])))
+#g=ggplot(ls,aes(x=t50ref,y=t50-t50ref,colour=log10fold))+
+g=ggplot(subset(ls,log10fold>-1e-3),aes(x=tmref,y=dtave,colour=log10fold))+
+  geom_vline(xintercept=40,col='grey')+
+  #geom_smooth(col='blue')+
+  #geom_rect(data=data.frame(xmin=20,xmax=40,ymin=-Inf,ymax=Inf),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #vertical band
+  geom_line(aes(group=log10fold))+
+    scico::scale_color_scico(palette = 'roma') +
+  #scale_y_continuous(limits=ylim)+
+  #scale_x_continuous(limits=xlim)+
+  labs(x="Age of natural menopause without treatment (years)",y=bquote(Delta*"t, delay of menopause (years)"),colour="AMH fold change")+
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.5,.8))
+
+panel_ranges <- ggplot_build(g)$layout$panel_params[[1]]
+y_axis_lower <- panel_ranges$y.range[1]
+
+boundary_region <- data.frame(x = xlim+c(-5,5))
+boundary_region <- data.frame(x = seq(xlim[1],xlim[2],length=101))
+boundary_region$ymax <- 40 - boundary_region$x
+
+g=g + geom_ribbon(data = boundary_region,aes(x = x, ymin = -Inf, ymax = ymax),inherit.aes = FALSE,fill = "black", alpha = 0.2)
+g=g + geom_line(data = boundary_region,aes(x = x, y = ymax),inherit.aes = FALSE,fill = "black",alpha=.5)
+
+g = g +   coord_cartesian(xlim = xlim, ylim = ylim,expand=F)
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/years_gained_damh2.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/years_gained_damh2.pdf",outputDir),g,width=8,height=6)
+}
+
+g=ggplot(subset(ls,log10fold>-1e-3),aes(x=tmref,y=tm,colour=log10fold))+
+  #geom_smooth(col='blue')+
+  geom_rect(data=data.frame(xmin=20,xmax=40,ymin=-Inf,ymax=Inf),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #vertical band
+  geom_rect(data=data.frame(xmin=-Inf,xmax=Inf,ymin=20,ymax=40),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #horizontal band
+  geom_line(aes(group=log10fold))+
+    scico::scale_color_scico(palette = 'roma') +
+  scale_y_continuous(limits=c(20,60))+
+  scale_x_continuous(limits=c(20,60))+
+  labs(x="Age of natural menopause without treatment (years)",y="Age of menopause with treatment (years)",colour="AMH fold change")+
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.2,.8))
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/tvst_damh2.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/tvst_damh2.pdf",outputDir),g,width=8,height=6)
+}
+
+
+
+#years gained
+ls2[,"log10fold"] = log(exp(ls2[,"dlnamh"]),10)
+#t50ref is deterministic
+#tm is not
+xlim=c(20,60)
+ylim=c(-5,ceiling(max(ls2[,"tm"]-ls2[,"tmref"])))
+g=ggplot(subset(ls2,log10fold>-1e-3),aes(x=posttmref,y=posttm-posttmref,colour=log10fold))+
+  geom_vline(xintercept=40,col='grey')+
+  #geom_smooth(col='blue')+
+  #geom_rect(data=data.frame(xmin=20,xmax=40,ymin=-Inf,ymax=Inf),aes(xmin=xmin,xmax=xmax,ymin=ymin,ymax=ymax),alpha=.2,colour=NA,inherit.aes=F)+ #vertical band
+  geom_line(aes(group=log10fold))+
+    scico::scale_color_scico(palette = 'roma') +
+  #scale_y_continuous(limits=ylim)+
+  #scale_x_continuous(limits=xlim)+
+  labs(x="Age of natural menopause without treatment (years)",y=bquote(Delta*"t, delay of menopause (years)"),colour="AMH fold change")+
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.5,.8))
+
+panel_ranges <- ggplot_build(g)$layout$panel_params[[1]]
+y_axis_lower <- panel_ranges$y.range[1]
+
+boundary_region <- data.frame(x = xlim+c(-5,5))
+boundary_region <- data.frame(x = seq(xlim[1],xlim[2],length=101))
+boundary_region$ymax <- 40 - boundary_region$x
+
+g=g + geom_ribbon(data = boundary_region,aes(x = x, ymin = -Inf, ymax = ymax),inherit.aes = FALSE,fill = "black", alpha = 0.2)
+g=g + geom_line(data = boundary_region,aes(x = x, y = ymax),inherit.aes = FALSE,fill = "black",alpha=.5)
+
+g = g +   coord_cartesian(xlim = xlim, ylim = ylim,expand=F)
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/years_gained_damh_pulse_treatment2.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/years_gained_damh_pulse_treatment2.pdf",outputDir),g,width=8,height=6)
+}
+```
+
+#grid search by parameters
+```{r}
+library(geomtextpath)
+load=T
+
+file=sprintf("%s/results/di_model_amh_sim.csv",outputDir)
+if(file.exists(file)&load)
+{
+  print("file found, loading...")
+  amhInt=read.csv(file,row.names=1)
+} else
+{
+print("in di_model_amh_sim.Rmd")
+}
+
+
+DecadeBreaks = function(axis_limits) 10^seq(floor(log10(axis_limits[1])), ceiling(log10(axis_limits[2])))
+#decadeLabels = scales::trans_format("log10", scales::math_format(10^.x))
+decadeLabels = function(breakValues) format(breakValues, scientific = FALSE, drop0trailing = TRUE, trim = TRUE)
+
+theme_log_grid = function(base_size = 16, squareDecades = TRUE)
+{
+  list(scale_x_log10(breaks = DecadeBreaks, minor_breaks = NULL, labels = decadeLabels),
+       scale_y_log10(breaks = DecadeBreaks, minor_breaks = NULL, labels = decadeLabels),
+       theme_minimal(base_size = base_size),
+       theme(panel.grid.minor = element_blank()),
+       if (squareDecades) coord_fixed(ratio = 1))
+}
+
+#note this assumes instantaneous equilibration
+#limits = exp(range(c(subset(amhInt,intStart>=18)[,"delta01"],subset(amhInt,intStart>=18)[,"amh_after_int_start"])))
+limits=c(NA,NA)
+g = ggplot(subset(amhInt,intStart>=18), aes(x = exp(delta01), y = exp(amh_after_int_start), colour = intStart)) +
+  #geom_hline(yintercept=1,colour='grey')+
+  #geom_vline(xintercept=1,intercept=0,colour='grey')+
+  #geom_abline(slope=1,intercept=0,colour='grey')+
+  geom_line(aes(group=intStart))+
+  scico::scale_colour_scico(palette = 'roma') +
+  scico::scale_fill_scico(palette = 'roma') +
+  #scale_y_log10() + annotation_logticks(sides = 'l') +
+  scale_x_log10(limits=limits)+scale_y_log10(limits=limits) + annotation_logticks(sides = 'lb') +
+  labs(x = "AMH fold dosage (via k)", y = "AMH fold change", color = "Start age") +
+  #theme_classic(base_size = gBaseSize)+
+  #theme_minimal(base_size = gBaseSize)+
+  theme_log_grid(base_size = gBaseSize)+
+  theme(legend.position=c(.2,.9),
+        legend.background = element_rect(fill=NA,colour=NA))
+
+g
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/amh_fold_change_dose_response.png",outputDir),g,width=8,height=8)
+
+}
+
+
+
+
+
+#hrBreaks=seq(-1,1,length=21)
+#hrBreaks=hrBreaks[-length(hrBreaks)]-diff(hrBreaks)/2
+hrBreaks = round(10^seq(-1,1,length=21),2)   # pick to suit your HR range
+#hrBreaks = seq(.1,10,lenth=11)
+#hrBreaks = round(exp(seq(min(amhInt[,"lnhr"])-1,max(amhInt[,"lnhr"])+1,length=21)),2)
+#logSpacedValues <- 10^seq(-1, 1, length = 41)
+#halfStep <- 0.5 * 10^floor(log10(logSpacedValues) + 1e-9)
+#hrBreaks <- unique(signif(round(logSpacedValues / halfStep) * halfStep, 6))
+
+g = ggplot(subset(amhInt,intStart>=19), aes(x = intStart, y = exp(delta01), z = hr)) +
+  geom_contour_filled(aes(fill = after_stat(level_mid)), breaks = hrBreaks) +
+geomtextpath::geom_textcontour(aes(label = sprintf("%.2f", after_stat(level))),
+                               breaks = hrBreaks, linewidth = 0.6,
+                               size = 5, straight = TRUE)+
+  scico::scale_fill_scico(palette = 'roma') +
+  scale_y_log10() + annotation_logticks(sides = 'l') +
+    scale_x_continuous(limits=c(NA,50))+
+  labs(y = "AMH fold dosage (via k)", x = "Onset time", fill = "HR") +
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.85,.5),
+        legend.background = element_rect(fill=NA,colour=NA))
+
+g
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/amh_fold_change_contour_hr.png",outputDir),g,width=8,height=8)
+      ggsave(sprintf("%s/results/figure_panels/amh_fold_change_contour_hr.pdf",outputDir),g,width=8,height=8)
+
+}
+
+
+maxAbsDt <- ceiling(max(abs(amhInt[, "dtave"])))
+#breaks = -maxAbsDt:maxAbsDt
+breaks = sort(c(-maxAbsDt:-1,1:maxAbsDt,-.5,.5))
+#breaks = setdiff(-maxAbsDt:maxAbsDt, 0)
+
+df = subset(amhInt,intStart>=19)
+smoothing=TRUE
+if(smoothing)
+{
+  loess_surface <- loess(dtave ~ intStart * delta01, data = df, span = 0.3)
+  fine_grid <- expand.grid(intStart = seq(min(df$intStart), max(df$intStart), length.out = 200),
+                         delta01 = seq(min(df$delta01), max(df$delta01), length.out = 200))
+  fine_grid$dtave <- as.vector(predict(loess_surface, newdata = fine_grid))
+} else fine_grid = df
+
+
+
+g = ggplot(fine_grid, aes(x = intStart, y = exp(delta01), z = dtave)) +
+  geom_contour_filled(aes(fill = after_stat(level_mid)), breaks = breaks) +
+  geomtextpath::geom_textcontour(breaks = breaks, linewidth = 1,
+                                 size = 8, straight = TRUE) +
+  scico::scale_fill_scico(palette = 'roma') +
+  scale_y_log10() + annotation_logticks(sides = 'l') +
+  scale_x_continuous(limits=c(NA,50))+
+  labs(y = "AMH fold dosage (via k)", x = "Intervention age", fill = bquote(Delta*t[m])) +
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.85,.5),
+        legend.background = element_rect(fill=NA,colour=NA))
+g
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/amh_fold_change_contour_dt.png",outputDir),g,width=8,height=8)
+    ggsave(sprintf("%s/results/figure_panels/amh_fold_change_contour_dt.pdf",outputDir),g,width=8,height=8)
+}
+
+
+
+#breaks = setdiff(-maxAbsDt:maxAbsDt, 0)
+g = ggplot(subset(amhInt,intStart>=19), aes(x = exp(delta01), y = dtave,colour=intStart)) +
+  geom_line(aes(group=intStart))+
+  scico::scale_color_scico(palette = 'roma') +
+  scale_x_log10() + annotation_logticks(sides = 'b') +
+  labs(x = "AMH fold dosage (via k)", y = "Average age of menopause", fill = bquote(Delta*t[m])) +
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.85,.5),
+        legend.background = element_rect(fill=NA,colour=NA))
+g
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/amh_dt.png",outputDir),g,width=8,height=8)
+    ggsave(sprintf("%s/results/figure_panels/amh_dt.pdf",outputDir),g,width=8,height=8)
+}
+
+#breaks = setdiff(-maxAbsDt:maxAbsDt, 0)
+amhInt[,"log10sc"] = log(exp(amhInt[,"delta01"]),10)
+g = ggplot(subset(amhInt,intStart==19 & t >= 20), aes(x = t, y = meno_density,colour=log10sc)) +
+  geom_line(aes(group=log10sc))+
+  geom_line(data=subset(amhInt,intStart==19 & t >= 20 & delta==0),col='black')+
+  scico::scale_color_scico(palette = 'roma') +
+  #scale_x_log10() + annotation_logticks(sides = 'b') +
+  scale_x_continuous(limits=c(30,70))+
+  labs(x = "Age of natural menopause", y = "Probability density", color = bquote("AMH fold change")) +
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.25,.85),
+        legend.background = element_rect(fill=NA,colour=NA))
+g
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/amh_age19_density.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/amh_age19_density.pdf",outputDir),g,width=8,height=6)
+}
+```
+
+with oophorectomy
+```{r}
+library(geomtextpath)
+load=T
+
+file=sprintf("%s/results/di_model_amh_skill_sim.csv",outputDir)
+if(file.exists(file)&load)
+{
+  print("file found, loading...")
+  amhInt=read.csv(file,row.names=1)
+} else
+{
+print("in di_model_amh_sim.Rmd")
+}
+
+maxAbsDt <- ceiling(max(abs(amhInt[, "dtave"])))
+#breaks = -maxAbsDt:maxAbsDt
+#breaks = sort(c(-maxAbsDt:-1,1:maxAbsDt))
+#breaks = seq(-maxAbsDt,maxAbsDt,by=2)
+breaks = c(seq(-20,-10,by=5),seq(-8,maxAbsDt,by=2))
+#breaks = setdiff(-maxAbsDt:maxAbsDt, 0)
+
+ybreaks=c(10,50,70,100)
+
+intAge=20
+
+df = subset(amhInt,intStart==intAge & intStop > 1e3 & delta02 >= 0)
+smoothing=TRUE
+if(smoothing)
+{
+  loess_surface <- loess(dtave ~ delta01 * delta02, data = df, span = 0.3)
+  fine_grid <- expand.grid(delta02 = seq(min(df$delta02), max(df$delta02), length.out = 200),
+                         delta01 = seq(min(df$delta01), max(df$delta01), length.out = 200))
+  fine_grid$dtave <- as.vector(predict(loess_surface, newdata = fine_grid))
+} else fine_grid = df
+
+
+
+g=ggplot(df,aes(x=exp(delta01),y=100-100*exp(-delta02),z=dtave))+
+  geom_contour_filled(data=fine_grid,aes(fill = after_stat(level_mid)), breaks = breaks) +
+  geomtextpath::geom_textcontour(data=fine_grid,breaks = breaks, linewidth = 1,
+                                 size = 8, straight = TRUE) +
+  scico::scale_fill_scico(palette = 'roma') +
+  geom_hline(yintercept=50,col='black')+ #oophorectomy
+  #geom_vline(xintercept=1,col='grey')+ #no pill
+  #scale_x_log10() + scale_y_log10(breaks=ybreaks,labels=sprintf("%.0f%%",ybreaks)) + annotation_logticks(sides = 'bl') +
+  scale_x_log10() +  annotation_logticks(sides = 'b') + scale_y_continuous()+
+  labs(x = "AMH fold dosage (via k)", y = "% D Removed", fill = bquote(Delta*t[m])) +
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.85,.85),
+        legend.background = element_rect(fill=NA,colour=NA))
+g
+
+
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/amh_fold_change_contour_skill_dtave_intAge%.0f.png",outputDir,intAge),g,width=8,height=8)
+    ggsave(sprintf("%s/results/figure_panels/amh_fold_change_contour_skill_dtave_intAge%.0f.pdf",outputDir,intAge),g,width=8,height=8)
+}
+
+
+```
+
+with aging
+```{r}
+library(geomtextpath)
+load=T
+
+file=sprintf("%s/results/di_model_amh_b01_sim.csv",outputDir)
+if(file.exists(file)&load)
+{
+  print("file found, loading...")
+  amhInt=read.csv(file,row.names=1)
+} else
+{
+print("in di_model_amh_sim.Rmd")
+}
+
+
+
+intAge=20
+
+amhInt[,"log10sc"] = log(exp(amhInt[,"delta02"]),10)
+
+
+
+g = ggplot(subset(amhInt,intStart==intAge & t >= 20 & delta01==0), aes(x = t, y = meno_density,colour=log10sc)) +
+  geom_line(aes(group=log10sc))+
+  geom_line(data=subset(amhInt,intStart==intAge & t >= 20 & delta01==0 & delta02==0),col='black')+
+  scico::scale_color_scico(palette = 'roma') +
+  #scale_x_log10() + annotation_logticks(sides = 'b') +
+  scale_x_continuous(limits=c(20,100))+
+  labs(x = "Age of natural menopause", y = "Probability density", color = bquote("Atresia fold change")) +
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.85,.85),
+        legend.background = element_rect(fill=NA,colour=NA))
+g
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/aging_age%.0f.png",outputDir,intAge),g,width=8,height=8)
+    ggsave(sprintf("%s/results/figure_panels/aging_age%.0f.pdf",outputDir,intAge),g,width=8,height=8)
+}
+
+
+maxAbsDt <- ceiling(max(abs(amhInt[, "dtave"])))-1
+#breaks = -maxAbsDt:maxAbsDt
+#breaks = sort(c(-maxAbsDt:-1,1:maxAbsDt))
+breaks = seq(-maxAbsDt,maxAbsDt,by=5)
+#breaks = setdiff(-maxAbsDt:maxAbsDt, 0)
+
+ybreaks=c(10,50,70,100)
+
+intAge=20
+
+
+df = subset(amhInt,intStart==intAge & intStop > 1e3 & delta01 >= -4 & delta01 <= 4 & delta02 >= -4 & delta02 <= 4)
+smoothing=TRUE
+if(smoothing)
+{
+  loess_surface <- loess(dtave ~ delta01 * delta02, data = df, span = 0.3)
+  fine_grid <- expand.grid(delta02 = seq(min(df$delta02), max(df$delta02), length.out = 200),
+                         delta01 = seq(min(df$delta01), max(df$delta01), length.out = 200))
+  fine_grid$dtave <- as.vector(predict(loess_surface, newdata = fine_grid))
+} else fine_grid = df
+
+
+
+g=ggplot(df,aes(x=exp(delta01),y=exp(delta02),z=dtave))+
+  geom_contour_filled(data=fine_grid,aes(fill = after_stat(level_mid)), breaks = breaks) +
+  geomtextpath::geom_textcontour(data=fine_grid,breaks = breaks, linewidth = 1,
+                                 size = 8, straight = TRUE) +
+  scico::scale_fill_scico(palette = 'roma') +
+  #geom_hline(yintercept=74,col='black')+ #chemo #doesn't work since chemo only lasts 6 months
+  #geom_vline(xintercept=1,col='grey')+ #no pill
+  scale_x_log10() + scale_y_log10() + annotation_logticks(sides = 'bl') +
+  #scale_x_log10() +  annotation_logticks(sides = 'b') + scale_y_continuous()+
+  labs(x = "AMH fold dosage (via k)", y = "Atresia fold change", fill = bquote(Delta*t[m])) +
+  theme_classic(base_size = gBaseSize)+
+  theme(legend.position=c(.85,.85),
+        legend.background = element_rect(fill=NA,colour=NA))
+g
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/amh_fold_change_contour_dtave_b01_age%.0f.png",outputDir,intAge),g,width=8,height=8)
+    ggsave(sprintf("%s/results/figure_panels/amh_fold_change_contour_dtave_b01_age%.0f.pdf",outputDir,intAge),g,width=8,height=8)
+
+}
+
+```
+
+with s0
+```{r}
+load=T
+file=sprintf("%s/results/di_model_amh_dlns0_sim.csv",outputDir)
+if(file.exists(file)&load)
+{
+    print("file found, loading...")
+    amhInt=read.csv(file,row.names=1)
+} else
+{
+    stop("see other file")
+}
+```
+```{r}
+scientific_times_ten_labels <- function(break_values) {
+  exponent_values <- floor(log10(break_values))
+  mantissa_values <- signif(break_values / 10^exponent_values, 2)
+  label_text <- ifelse(is.na(break_values), "''",
+                       ifelse(mantissa_values == 1,
+                              paste0("10^", exponent_values),
+                              paste0(mantissa_values, " %.% 10^", exponent_values))) #%.% #%*%
+  parse(text = label_text)
+}
+```
+
+```{r}
+temp = subset(amhInt,intStart==25)
+#temp=amhInt
+temp[,"sc1"] = round(exp(temp[,"delta01"]))
+temp[,"sc2"] = round(exp(temp[,"delta02"]))
+g=ggplot(subset(temp,t>=20 & t<= 65), aes(x = t,y=meno_density,colour=sc2,linetype=factor(sc1))) +
+    geom_line(aes(group=interaction(sc1,sc2)),size=2)+
+    scico::scale_color_scico(palette='roma')+
+    theme_classic(base_size=gBaseSize)+
+    labs(x="AMH Dosage",y="Menopause Age Prevalence",colour="")+
+    theme(plot.background = element_rect(fill = "white", color = NA),
+          legend.position=c(.2,.5)
+    )
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/menopause_timing_amh_dlns0.png",outputDir),g,width=8,height=6)
+
+}
+```
+
+```{r}
+temp = subset(amhInt,intStart==25)
+#temp=amhInt
+temp[,"sc1"] = round(exp(temp[,"delta01"]))
+temp[,"sc2"] = round(exp(temp[,"delta02"]))
+g=ggplot(temp, aes(x = sc1,y=poi,colour=sc2)) +
+    geom_line(aes(group=interaction(sc2)),size=2)+
+    scico::scale_color_scico(palette='roma')+
+    theme_classic(base_size=20)+
+    labs(x="AMH Dosage",y="Prevalence (%)",colour="")+
+    theme(plot.background = element_rect(fill = "white", color = NA),
+          legend.position=c(.8,.5)
+    )
+
+save=F
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/menopause_timing_amh_dlns0.png",outputDir),g,width=8,height=6)
+
+}
+```
+
+
+#tuning
+
+from di_model_tuning.Rmd
+```{r}
+prInt = read.csv(sprintf("%s/results/di_model_tuning.csv",outputDir))
+#prInt = subset(prInt,round(intStart,2)==20) #basically everbody starts smoking around this age
+```
+
+scan for types of interventions
+```{r}
+plotdf=subset(prInt,round(intStart)==20 & intStop > 1e3  & intPar%in%c("b01","b02","lnk","lns0","skill","lnp","damh"))
+
+
+plotdf[,"prettyName"] = plotdf[,"intPar"]
+plotdf[,"prettyName"] = gsub("b01","A",plotdf[,"prettyName"],fixed=T)
+plotdf[,"prettyName"] = gsub("b02","alpha",plotdf[,"prettyName"],fixed=T)
+plotdf[,"prettyName"] = gsub("lnk","k",plotdf[,"prettyName"],fixed=T)
+plotdf[,"prettyName"] = gsub("lns0","D0",plotdf[,"prettyName"],fixed=T)
+
+
+plotdf=plotdf[order(plotdf[,"intPar"],round(plotdf[,"delta01"],2),round(plotdf[,"delta02"],2),round(plotdf[,"delta03"],2)),]
+
+plotdf=subset(plotdf,dt50 >=-15 & dt50 <= 15)
+
+g=ggplot(subset(plotdf,intPar!="damh"),
+         aes(x=dt50,y=exp(dlnamh_age30),colour=prettyName))+
+  geom_vline(xintercept=0,col='grey')+
+  geom_hline(yintercept=1,col='grey')+
+  #geom_line()+
+  geom_path(size=2)+ #handles biphasic vars
+  scale_y_log10(limits=c(NA,NA))+annotation_logticks(sides='l')+
+  labs(x=bquote(Delta*"t"[50]),y=bquote(Delta*"AMH at age 30"),colour="",shape="")+
+  guides(color = guide_legend(ncol = 2))+
+  theme_classic(base_size=20)+
+  theme(legend.position=c(.2,.85),
+        legend.box = "horizontal")
+
+g
+
+g3=ggplot(plotdf,
+         aes(x=dt50,y=exp(dlnamh_age30),colour=prettyName))+
+  geom_vline(xintercept=0,col='grey')+
+  geom_hline(yintercept=1,col='grey')+
+  #geom_line()+
+  geom_path(data=subset(plotdf,intPar!="damh"),size=2)+ #handles biphasic vars
+  geom_path(data=subset(plotdf,intPar=="damh"),size=2,linetype=4)+ #handles biphasic vars
+  scale_y_log10(limits=c(NA,NA))+annotation_logticks(sides='l')+
+  labs(x=bquote(Delta*"t"[50]),y=bquote(Delta*"AMH at age 30"),colour="",shape="")+
+  guides(color = guide_legend(ncol = 2))+
+  theme_classic(base_size=20)+
+  theme(legend.position=c(.2,.85),
+        legend.box = "horizontal")
+
+g3
+
+g2=ggplot(plotdf,
+         aes(x=hr,y=exp(dlnamh_age30),colour=prettyName))+
+  geom_vline(xintercept=1,col='grey')+
+  geom_hline(yintercept=1,col='grey')+
+  #geom_line()+
+  geom_path(size=2)+ #handles biphasic vars
+  scale_x_log10()+scale_y_log10(limits=c(NA,NA))+annotation_logticks(sides='bl')+
+  labs(x=bquote("Menopause timing hazard rate"),y=bquote(Delta*"AMH at age 30"),colour="",shape="")+
+  guides(color = guide_legend(ncol = 2))+
+  theme_classic(base_size=20)+
+  theme(legend.position=c(.2,.85),
+        legend.box = "horizontal")
+
+g2
+
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/parameter_geometry.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/parameter_geometry.pdf",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/parameter_geometry_hr.pdf",outputDir),g2,width=8,height=6)
+
+        ggsave(sprintf("%s/results/figure_panels/parameter_geometry2.png",outputDir),g3,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/parameter_geometry2.pdf",outputDir),g3,width=8,height=6)
+}
+```
+
+```{r}
+plotdf=subset(prInt,intPar=="skill" & intStart<=40)
+plotdf[,"scalef"] = ordered(plotdf[,"scale"])
+plotdf[,"s"]  = 100*exp(-plotdf[,"delta"]) #surviving %
+plotdf[,"sf"] = ordered(plotdf[,"s"])
+plotdf[,"r"]= round(100-plotdf[,"s"],2)
+
+#extrapolate to get log(2)
+g = gam(eorp~te(delta,intStart),data=plotdf,family=quasibinomial)
+prdata=data.frame(intStart=0:40,delta=log(2))
+pred = predict(g,prdata,type="link",se=T)
+prdata[,"eorp"] = plogis(pred[[1]])
+prdata[,"low"]  = plogis(pred[[1]]-pred[[2]])
+prdata[,"high"] = plogis(pred[[1]]+pred[[2]])
+prdata[,"exp"]  = "Unilateral oophorectomy"
+
+baseline = data.frame(exp="Baseline",eorp=100*predict(g,data.frame(intStart=20,delta=0),type="response"))
+
+plotdf=subset(plotdf,delta >= 0)
+
+g=ggplot(plotdf,aes(x=intStart,y=eorp*100,colour=r))+
+  geom_line(aes(group=r))+
+  geom_line(data=prdata,aes(linetype=exp),col='black')+
+  geom_ribbon(data=prdata,aes(ymin=low,ymax=high),col=NA,fill='black',alpha=.2)+
+  geom_hline(data=baseline,aes(yintercept=eorp,linetype=exp),size=1)+
+  scale_y_continuous(limits=c(0,110),breaks=seq(0,100,by=25),labels=sprintf("%s%%",seq(0,100,by=25)))+
+  scico::scale_color_scico(palette='roma',direction = -1)+ #
+  labs(x="Treatment Age",y="Menopause before age \u2264 45",shape="",colour="% D removed",linetype="")+
+  #guides(shape = guide_legend(ncol = 2,nrow=1))+
+  theme_classic(base_size=20)+
+  theme(legend.position=c(.65,.85),
+        legend.box = "horizontal")
+
+g2=ggplot(plotdf,aes(x=intStart,y=eorp*100,colour=r))+
+  geom_line(aes(group=r))+
+  geom_line(data=prdata,aes(linetype=exp),col='black')+
+  geom_ribbon(data=prdata,aes(ymin=low,ymax=high),col=NA,fill='black',alpha=.2)+
+  geom_hline(data=baseline,aes(yintercept=eorp,linetype=exp),size=1)+
+  #scale_y_continuous(limits=c(0,110),breaks=seq(0,100,by=25),labels=sprintf("%s%%",seq(0,100,by=25)))+
+  scico::scale_color_scico(palette='roma',direction = -1)+ #,midpoint=1
+  scale_y_log10(limits=c(NA,1e2), breaks = function(axis_limits) 10^seq(floor(log10(axis_limits[1])), ceiling(log10(axis_limits[2]))),
+  labels = scales::trans_format("log10", scales::math_format(10^.x)))+
+  labs(x="Treatment Age",y="Menopause before age \u2264 45",shape="",colour="% D removed",linetype="")+
+  #guides(shape = guide_legend(ncol = 2,nrow=1))+
+  theme_classic(base_size=20)+
+  theme(legend.position=c(.65,.85),
+        legend.box = "horizontal")
+
+g
+
+g2
+
+save=T
+if(save)
+{
+    ggsave(sprintf("%s/results/figure_panels/model_skill.png",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/model_skill.pdf",outputDir),g,width=8,height=6)
+    ggsave(sprintf("%s/results/figure_panels/model_skill_log.png",outputDir),g2,width=8,height=6)
+
+}
+
+```
+
+```{r}
+#smoker stats:
+stats=data.frame(dlnamh_ave=-0.2269,dlow=-0.2269-1.96*0.06,dhigh=-0.2269+1.96*0.06,
+                 hr=1.61,hrlow=1.27,hrhigh=2.04
+                 )
+
+
+
+#plotdf=subset(prInt,round(intStart)==20  & intPar%in%c("b01","b02","lnk","logp","skill"))
+plotdf=subset(prInt,round(intStart)==20  & intPar%in%c("b01","b02","lnk","logp","skill","damh"))
+
+g=ggplot(plotdf,aes(x=hr,y=exp(dlnamh_ave),colour=intPar))+
+  geom_line()+
+  geom_point(data=stats,colour="black")+
+  geom_errorbar(data=stats,aes(ymin=exp(dlow),ymax=exp(dhigh)),width=0,colour="black")+
+  geom_errorbarh(data=stats,aes(xmin=hrlow,xmax=hrhigh),height=0,colour="black")+
+  scale_x_log10(limits=c(.1,10))+scale_y_log10(limits=c(.5,2))+annotation_logticks(sides='bl')+
+  theme_classic(base_size=20)+
+  theme(legend.position=c(.85,.85),
+        legend.box = "horizontal")
+
+g
+
+g=ggplot(subset(plotdf,intPar=="damh"),aes(x=hr,y=exp(dlnamh_ave)))+
+  geom_point(aes(colour=delta))+
+  geom_line()+
+  geom_point(data=stats,colour="black")+
+  geom_errorbar(data=stats,aes(ymin=exp(dlow),ymax=exp(dhigh)),width=0,colour="black")+
+  geom_errorbarh(data=stats,aes(xmin=hrlow,xmax=hrhigh),height=0,colour="black")+
+  scale_x_log10(limits=c(.1,10))+scale_y_log10(limits=c(.5,2))+annotation_logticks(sides='bl')+
+  theme_classic(base_size=20)+
+  theme(legend.position=c(.85,.85),
+        legend.box = "horizontal")
+
+g
+```
+parameter space
+which ones recover for short intervention durations?
+```{r}
+stop("to do: update")
+temp=subset(prInt,round(intStart)==20  & intPar%in%c("b01","b02","lnk","lns0","damh","lnp","skill"))
+temp[,"prettyName"] = temp[,"intPar"]
+temp[,"prettyName"] =gsub("b01","A",temp[,"prettyName"],fixed=T)
+temp[,"prettyName"] =gsub("b02","alpha",temp[,"prettyName"],fixed=T)
+temp[,"prettyName"] =gsub("lnk","k",temp[,"prettyName"],fixed=T)
+temp[,"prettyName"] =gsub("lns0","D0",temp[,"prettyName"],fixed=T)
+temp[,"prettyName"] =gsub("skill","killD0",temp[,"prettyName"],fixed=T)
+
+#sort by delta & parameter
+temp=temp[order(temp[,"intPar"],round(temp[,"delta"],2)),]
+
+temp[,"deltaf"] = factor(round(temp[,"delta"],2))
+
+library(dplyr)
+temp = temp %>%
+  group_by(intPar,deltaf) %>%
+  arrange(intStop, .by_group = TRUE) %>%
+  mutate(ddlnamh_age35 = dlnamh_age35 - lag(dlnamh_age35),
+         prevdlnamh_age35 = dlnamh_age35,
+         dlnhr = lnhr - lag(lnhr),
+         prevdlnhr = lag(lnhr)
+         ) %>%
+  ungroup() %>% data.frame()
+#temp=subset(temp,!is.na(dlnhr))
+
+ggplot(temp,aes(x=delta,y=exp(ddlnamh_age35),colour=intPar,fill=intPar))+
+  geom_point()+
+  geom_line()+
+  scale_y_log10(limits=c(.1,10))+annotation_logticks(sides='l')
+
+ggplot(temp,aes(x=delta,y=exp(dlnhr),colour=intPar,fill=intPar))+
+  geom_point()+
+  geom_line()+
+  scale_y_log10(limits=c(.1,10))+annotation_logticks(sides='l')
+
+g=ggplot(temp,
+         aes(x=exp(dlnhr),y=exp(dlnamh_age30),colour=prettyName))+
+  geom_vline(xintercept=1,col='grey')+
+  geom_hline(yintercept=1,col='grey')+
+  geom_arrow(aes(x))+
+  scale_x_log10(limits=c(.1,10))+scale_y_log10(limits=c(.1,10))+annotation_logticks(sides='bl')+
+  labs(x=bquote("HR"),y=bquote(Delta*"AMH at age 30"),colour="",shape="")+
+  theme_classic(base_size=20)+
+  theme(legend.position=c(.8,.85),
+        legend.box = "horizontal")
+g
+```
+
+#compare feedback term between GI and DI models - probably not needed
+```{r}
+expLogLoc=TRUE  #older runs need this for compatbility (TRUE for old)
+model="linear"
+noAMH = FALSE #amh not used in fit #fits but annoying to scale
+condMean=TRUE
+rootName3=NULL
+noise=.15
+if(condMean)
+{
+  rootName3=sprintf("shet3_model_ll_bootstrap_%s_fixn_k_rnt_rns_noise%.0f",model,noise*100)
+} else
+{
+  rootName3=sprintf("shet3_model_ll_bootstrap_%s_fixn_k_rnt_rns_noise%_nocond.0f",model,noise*100)
+}
+bs3     = readRDS(sprintf("%s/results/%s.rds",outputDir,rootName3))
+bsinfo3 = readRDS(sprintf("%s/results/%s_info.rds",outputDir,rootName3))
+
+
+mpar3  = matrix(NA,nrow=length(bs3),ncol=length(bs3[[1]]$par))
+colnames(mpar3)=names(bs3[[1]]$par)
+ms03 = matrix(NA,nrow=length(bs3),ncol=2)
+colnames(ms03)=c("lns0","lns0sd")
+
+for (i in 1:length(bs3))
+{
+  mpar3[i,] = bs3[[i]]$par
+  
+  
+  ms03[i,1] = bs3[[i]][["pred"]][1,"lns_mean"]
+  ms03[i,2] = bs3[[i]][["pred"]][1,"lns_sd"]
+  
+
+}
+
+
+
+gBasisFunctions3=PrepBasisFunctions(bsinfo3[["fitPar"]][["basis"]])
+gHyperPar3=bsinfo3[["fitPar"]][["hyperPar"]]
+glns03=median(ms03[,1])
+glns0sd3=median(ms03[,2])
+
+```
+
+```{r}
+load=F
+save=T
+prfile = sprintf("%s/results/%s_predictions.rds",outputDir,rootName3)
+if(load & file.exists(prfile))
+{
+  pr3 = readRDS(prfile)
+
+} else
+{
+  lpop3=list()
+lnode3=list()
+for (i in 1:nrow(mpar3))
+{
+  pr3 = Predict.shet3(par=mpar3[i,],
+                    basisFunctions = PrepBasisFunctions(bsinfo3[["basis"]]),
+                  lns0=(ms03[i,"lns0"]),lns0sd=(ms03[i,"lns0sd"]),
+                  hyperPar = bsinfo3[["fitPar"]][["hyperPar"]],
+                  gridSize = 101,mc.cores = 16)
+  pr3[[1]][,"ln_total_ratio"] = log(pr3[[1]][,"agingTotal"])-log(pr3[[1]][,"fbTotal"])
+  pr3[[1]][,"loglogsurv"] = log(-log(pr3[[1]][,"surv"])) #for error bars
+  lpop3[[i]]=pr3[[1]]
+  lnode3[[i]]=pr3[[2]]
+  lpop3[[i]][,'boot']=i
+  lnode3[[i]][,'boot']=i
+
+}
+lpop3=do.call(rbind,lpop3)
+lnode3=do.call(rbind,lnode3)
+
+#add quantile labels
+lnode3[,"q"] = pnorm(lnode3[,"lns0"],median(ms0[,"lns0"],na.rm=T),median(ms0[,"lns0sd"],na.rm=T))
+
+pr3 = list()
+pr3[[1]] = aggregate(lpop3,by=list(tcut=cut(lpop3[,"t"],seq(0-.5,65+.5,by=1))),median,drop=F,na.rm=T)
+pr3[[1]][,sprintf("%sse",colnames(lpop3))] = aggregate(lpop3,by=list(tcut=cut(lpop3[,"t"],seq(0-.5,65+.5,by=1))),mad,drop=F,na.rm=T)[,colnames(lpop3)]
+                               
+pr3[[2]] = aggregate(lnode3,by=list(node=lnode3[,"node"],tcut=cut(lnode3[,"t"],seq(0-.5,65+.5,by=1))),median,drop=F,na.rm=T)
+pr3[[2]][,sprintf("%sse",colnames(lnode3))] = aggregate(lnode3,by=list(node=lnode3[,"node"],tcut=cut(lnode3[,"t"],seq(0-.5,65+.5,by=1))),mad,drop=F,na.rm=T)[,colnames(lnode3)]
+
+pr3[[1]][,"model"]="full"
+pr3[[2]][,"model"]="full"
+
+if(save)
+{
+  saveRDS(pr3,prfile)
+}
+}
+
+            
+```
+
+```{r}
+```

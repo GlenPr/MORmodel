@@ -1,0 +1,209 @@
+---
+title: "A minimal model of the ovarian reserve and the effect of interventions"
+output: html_notebook
+---
+
+Glen Dec 2026
+
+Code for fitting a minimum model of the ovarian reserve.
+
+Includes:
+1. Simulate data
+2. How to fit that data
+3. How to plot that data
+
+The model uses Gaussian quadrature that means it takes a grid of starting values and estimates the model trajectory for each then combines them.
+
+
+Pridham, G. et al. A minimal model of the ovarian reserve and the effect of interventions. arXiv [q-bio.TO] Preprint at https://doi.org/10.48550/arXiv.2612.22289 (2026).
+  
+set these appropriately:
+```{r}
+outputDir = "/home/glen/postdoc/menopause_circuit_package"  #where you saved the package
+```
+  
+```{r}
+#dependencies - not sure how many are needed here
+#library(ggplot2) #for plotting
+#library(gridExtra)
+#library(GGally)
+library(survival) #for survival
+#library(dplyr)
+library(deSolve) #for model
+#library(scico)
+#library(mgcv)
+#library(parallel) #necessary if you want to use multiple cores for fitting and simulating
+library(nloptr) #needed for this example
+
+library(statmod) #needed for gaussian quadrature
+library(KernSmooth) #needed for derivatives (used by Predict.di)
+
+source(sprintf("%s/menopause_circuit.R",outputDir),verbose=0)
+source(sprintf("%s/shet3.R",outputDir),verbose=0)
+source(sprintf("%s/di_model.R",outputDir),verbose=0)
+```
+
+#First we load in data - we need three sources
+1. dormant follicle count vs age
+-these data are based on wallace and kelsey (2010)
+Wallace, W. H. B. & Kelsey, T. W. Human ovarian reserve from conception to the menopause. PLoS One 5, e8772 (2010).
+Note: I simulated 10x more data than they provided
+```{r}
+#columns: age, d (dormant count), lnd = log(d)
+wallace = read.csv(sprintf("%s/data/wallace_sim.csv",outputDir))
+
+plot(lnd~age,wallace)
+
+
+```
+
+2. survival data from NHANES
+NHANES is pubically available here: https://wwwn.cdc.gov/nchs/nhanes/
+```{r}
+#two columns: age of event (age) and event type (event: 1=menopause, 0=censored; there are no censors)
+TMRef = read.csv(sprintf("%s/data/survival_sim.csv",outputDir))
+
+plot(Surv(TMRef[,"age"],TMRef[,"event"]))
+
+
+```
+
+3. AMH data from NHANES
+note: AMH has a detection limit, hence I provide both the observed value (with detection limit imposed) and the exact simulated value
+```{r}
+#columns: age, amh, lnamh=log(amh), lnamh_true and noise
+  #age: age at measurement
+  #amh: AMH estimate in ng/mL
+  #lnamh: log(amh)
+  #lnamh_true: exact log(amh) simulation value
+  #noise: standard deviation of noise added
+  #amh = Detection( exp( lnamh_true + rnorm(length(lnamh_true),0,noise) ) )
+#Detection = function(x, lnLOD = log(0.02), beta = 0.75) {
+#  z = (x - lnLOD) / beta;
+#  lnLOD + beta * (pmax(z, 0) + log1p(exp(-abs(z))))}
+hdata = read.csv(sprintf("%s/data/amh_sim.csv",outputDir))
+
+plot(lnamh~age,hdata)
+
+
+```
+
+#Now we can fit a model
+Here is the model we used in the paper:
+ode.di
+```{r}
+#these are good starting values: (alternatively you can try fitting big areas)
+par0=c(-1.861,10.997,0,-5.839,0.089,4.605,0,0,3.112,-0.218,-2.697,0.606)
+lb=par0-3
+ub=par0+3
+#everything is on the log scale except some of the  basis functions parameters, this is annoying but it was convenient at the time
+  #not strictly necessary to constrain these basis functions differently but it makes sense and prevents occasional terrible fits if you're bootstrapping
+#(optional) give tighter constraints on basis functions that aren't on the log scale:
+lb[5] = 0 #basis b02 i.e. gompertz slope
+ub[5] = .2
+
+#estimate initial reserve on log scale
+#note: I often call D (dormant) = S for stem cell (yes, I realize it's not a stem cell)
+lns0   = mean(subset(wallace,age < 2.5)[,"lnd"],na.rm=T)
+lns0sd = sd(subset(wallace,age < 2.5)[,"lnd"],na.rm=T)
+lns0sd = sqrt(lns0sd^2-.15^2) #subtract off measurement noise, we estimate it is approx 0.15 from:
+  #Charleston, J. S. et al. Estimating human ovarian non-growing follicle number: the application of modern stereology techniques to an old problem. Hum. Reprod. 22, 2103–2110 (2007).
+  
+
+
+#compatibility changes
+#Fit.di looks for specific column names, it's easiest to just add these as new columns
+wallace[,"follicles"] = wallace[,"d"]
+TMRef[,"stop"]        = TMRef[,"age"]
+TMRef[,"status"]      = TMRef[,"event"]
+hdata[,"RIDAGEYR"]    = hdata[,"age"]
+hdata[,"LBXAMH"]      = hdata[,"lnamh"]
+
+fit = Fit.di(wallace[1:270,], #I simulated 10x more data than was digitized
+             hdata=hdata,
+             ttedata=TMRef,
+             lns0=lns0,lns0sd = lns0sd,
+              basis="linear", #basis for the atresia term, this is log-linear r(t)=exp(lnr0+lnrt*t)
+              par0=par0,lb=lb,ub=ub,
+             lossType="likelihood", #this works best
+              fixedPar=c(logn=log(1),logrn=log(100),logrnt=0,logrns=0), #base model
+              fixRise=F, #fix hyperPar[1] ?
+              optimizer = c("NLOPT_GN_MLSL","NLOPT_LD_MMA"),maxeval=c(1e3,2e2), #global optimizer + local refinement
+              #optimizer = c("NLOPT_LD_MMA"),maxeval=c(20), #quick local optimizer for example
+               weights=c(1,1,1)/c(270,8000,4350), #NHANES dominates if no weights
+               gridSize = 7, #gaussian quadrature grid size, 7 is good enough for what we're fitting: overall survival curve, AMH vs age and D vs age
+             mc.cores=1
+               )
+```
+
+#now we want to simulate from the fitted parameters
+```{r}
+#two options:
+#1. simple option: pass fit object directly
+#pr = Predict.di(fit=fit)
+
+#2. in case you need to know exactly what's happening:
+pr = Predict.di(par=fit[["par"]],
+                basisFunctions = fit[["basisFunctions"]],
+                lns0=fit[["lns0"]],lns0sd=fit[["lns0sd"]],
+                hyperPar = fit[["lossArgs"]][["hyperPar"]],
+                gridSize = 101, #we crank up the grid size now since it's easy to compute
+                mc.cores = 1)
+```
+
+#there are two predictions returned:
+1. the population estimate
+2. the value for each grid starting value i.e. different D0
+
+#population-level estimates
+visualize
+```{r}
+plot(lnd~age,wallace)
+lines(lns_mean~t,pr[[1]],col="blue")
+#lines(lns_cond~t,pr[[1]],col="blue",lty=2) #conditional mean given not menopausal
+
+plot(Surv(TMRef[,"age"],TMRef[,"event"]))
+lines(surv~t,pr[[1]],col="blue")
+
+
+plot(lnamh~age,hdata)
+lines(lnamh_obs~t,pr[[1]],col="blue")
+```
+
+#individual-level estimates
+visualize
+```{r}
+#pick which weights you want to visualize:
+#pick by node since there are two weights with same value
+nodes = pr[[2]][,c("node","weight")]
+nodes = nodes[!duplicated(nodes[,"node"]),]
+nodes[,"weight"] = round(nodes[,"weight"],8)
+nodes = subset(nodes,weight > 1e-3)
+cols=rainbow(nrow(nodes))
+
+
+plot(lnd~age,wallace)
+for (j in seq_len(nrow(nodes)))
+{
+  plotme = pr[[2]][pr[[2]][,"node"]==nodes[j,"node"],]
+  lines(lns~t,plotme,col=cols[j])
+}
+
+
+
+plot(Surv(TMRef[,"age"],TMRef[,"event"]))
+for (j in seq_len(nrow(nodes)))
+{
+    plotme = pr[[2]][pr[[2]][,"node"]==nodes[j,"node"],]
+  lines(surv~t,plotme,col=cols[j])
+}
+
+
+plot(lnamh~age,hdata)
+for (j in seq_len(nrow(nodes)))
+{
+    plotme = pr[[2]][pr[[2]][,"node"]==nodes[j,"node"],]
+  lines(lnamh~t,plotme,col=cols[j])
+
+}
+```
