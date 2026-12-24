@@ -8,6 +8,8 @@ Fits an ordinary differential equation to data of three types:
 
 Open the vignette for details on how to fit and visualize.
 
+You can open either in browser (.html) or using R Studio (.Rmd; recommended).
+
 Citation:
 
     Pridham, G. et al. A minimal model of the ovarian reserve and the effect of interventions. arXiv [q-bio.TO] Preprint at https://doi.org/10.48550/arXiv.2612.22289 (2026).
