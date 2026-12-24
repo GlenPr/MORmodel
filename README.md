@@ -18,6 +18,7 @@ Written in R version 4.6.1\
 Dependencies:\
 install.packages(c("survival","deSolve","nloptr","statmod","KernSmooth")) \
 library(survival) #for survival\
+library(Rtools) #required by deSolve\
 library(deSolve) #for model\
 library(nloptr) #needed for this example\
 library(statmod) #needed for gaussian quadrature\
@@ -26,3 +27,5 @@ library(KernSmooth) #needed for derivatives (used by Predict.di)
 R is available to download here: https://cloud.r-project.org/
 \
 Rstudio is available here: https://docs.posit.co/ide/user/download.html
+\
+Rtools is required: https://cran.rstudio.com/bin/windows/Rtools/
